@@ -73,3 +73,17 @@
   with, so the fix cannot be written correctly here yet. It is a dependency and
   an SDK decision, not a defect in this repo's playback path.
 - Reversible: yes
+## 2026-11-24 A seek keeps the old queue until the new run has a second in hand
+- Decision: after a seek the play loop reads at least `seekLeadPackets` (50,
+  one second) from the new ffmpeg before it drains the old position's queue;
+  `fill` still blocks only for the first packet. `ConnSender` no longer counts
+  empty pulls as "ran dry" before its first frame has played.
+- Why: on a loaded machine a fresh ffmpeg hands over a packet or two and then
+  lags; trading two to three seconds of queued audio for those left the wire
+  silent right after the seek. The old queue plays while the second is read,
+  so the wait is inaudible. Empty pulls before a track's first frame are the
+  start being awaited, not a gap, and were tripping the dry warning (and
+  `TestWithRealFFmpegASeekKeepsTheWireFed`, which failed in mycelion's build
+  under load). Under all cores busy that test went from 10/10 failures to
+  0/10; either change alone still failed.
+- Reversible: yes

@@ -352,7 +352,11 @@ func (s *ConnSender) provide(live chan struct{}) ([]byte, error) {
 	case <-s.done:
 		return nil, io.EOF
 	default:
-		s.countDry()
+		// Before the first frame nothing is playing, so an empty pull is
+		// waiting for the start, not a gap in the audio.
+		if s.played.Load() > 0 {
+			s.countDry()
+		}
 		return nil, nil
 	}
 }

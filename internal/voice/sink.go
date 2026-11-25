@@ -329,7 +329,7 @@ func (s *Sink) stream(ctx context.Context) error {
 			// position being left are still playing, which is what covers the
 			// relaunch. Dropping them when the seek was asked for is what left
 			// the connection silent until ffmpeg was ready.
-			lead := s.fill(stabilityPackets)
+			lead := s.fillAtLeast(seekLeadPackets, stabilityPackets)
 			if s.seekPending() {
 				continue // a newer seek arrived while this run was warming
 			}
@@ -410,29 +410,41 @@ func (s *Sink) abort() {
 // worth of warm-up; on a bad line the delay is the point.
 const stabilityPackets = 150
 
-// fill reads up to n audio packets, taking only what the producer has already
-// written: the reader's own buffer is what it goes by, so a run that is
-// producing slowly hands over what it has rather than holding up the start of a
-// song waiting for a buffer that is not coming. The first packet is read
-// blocking, because a run that has produced nothing yet is a run that is not
-// ready - and that wait is covered by whatever the connection is still playing.
-func (s *Sink) fill(n int) [][]byte {
+// seekLeadPackets is the least a seek's new run must have in hand before the
+// old position's queue is dropped: a second of runway. A fresh ffmpeg can
+// hand over one packet and then fall behind for a moment on a busy machine;
+// swapping two seconds of queued audio for that one packet is the silence
+// right after a seek. Reading the second blocks only this loop - the old
+// queue keeps playing meanwhile - and from a file it takes milliseconds.
+const seekLeadPackets = 50
+
+// fillAtLeast is fill that blocks until it has min packets (or the run ends,
+// or is killed for a newer seek), then takes what else is on hand up to n.
+func (s *Sink) fillAtLeast(min, n int) [][]byte {
 	out := make([][]byte, 0, n)
 	for len(out) < n {
-		if len(out) > 0 && !s.readerReady() {
-			break // nothing more on hand: the loop picks it up as it arrives
+		if len(out) >= min && !s.readerReady() {
+			break
 		}
 		pkt, err := s.read()
 		if err != nil {
 			break
 		}
 		if s.dropHeaderPacket() {
-			continue // OpusHead or OpusTags: a header is not a frame
+			continue
 		}
 		out = append(out, pkt)
 	}
 	return out
 }
+
+// fill reads up to n audio packets, taking only what the producer has already
+// written: the reader's own buffer is what it goes by, so a run that is
+// producing slowly hands over what it has rather than holding up the start of a
+// song waiting for a buffer that is not coming. The first packet is read
+// blocking, because a run that has produced nothing yet is a run that is not
+// ready - and that wait is covered by whatever the connection is still playing.
+func (s *Sink) fill(n int) [][]byte { return s.fillAtLeast(1, n) }
 
 // readerReady is whether the current run has more in hand right now.
 func (s *Sink) readerReady() bool {
