@@ -39,6 +39,9 @@ type Merger struct {
 	Placeholder *client.Client
 	Store       *state.Store
 	Logger      *slog.Logger
+	// ServerPassword is the MusOak server's own password, for the one request
+	// made by hand (recordPlay); the clients carry it themselves.
+	ServerPassword string
 }
 
 // Merge copies everything attributable to discordID from the placeholder
@@ -194,7 +197,7 @@ func (m *Merger) mergePlays(ctx context.Context, discordID string, user *client.
 	}
 	failed := 0
 	for _, play := range plays {
-		if err := recordPlay(ctx, user.BaseURL(), user.Token(), play); err != nil {
+		if err := recordPlay(ctx, user.BaseURL(), user.Token(), m.ServerPassword, play); err != nil {
 			failed++
 			sum.Notes = append(sum.Notes, fmt.Sprintf("play of %s: %v", play.TrackID, err))
 			continue
@@ -327,7 +330,7 @@ func (m *Merger) mergeRoomQueue(ctx context.Context, discordID string, user *cli
 var apiClient = &http.Client{Timeout: client.DefaultTimeout}
 
 // recordPlay is the one call the SDK does not have: POST /me/plays.
-func recordPlay(ctx context.Context, baseURL, token string, play state.Play) error {
+func recordPlay(ctx context.Context, baseURL, token, serverPassword string, play state.Play) error {
 	body, err := json.Marshal(map[string]any{
 		"trackId":  play.TrackID,
 		"playedMs": play.PlayedMs,
@@ -344,6 +347,9 @@ func recordPlay(ctx context.Context, baseURL, token string, play state.Play) err
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if serverPassword != "" {
+		req.Header.Set(client.ServerPasswordHeader, serverPassword)
 	}
 	resp, err := apiClient.Do(req)
 	if err != nil {

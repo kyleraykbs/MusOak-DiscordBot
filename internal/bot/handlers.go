@@ -800,7 +800,7 @@ func (b *Bot) linkFromModal(i *discordgo.InteractionCreate) string {
 	user := b.accounts.client(auth.Token)
 	var sum link.Summary
 	err = b.accounts.withPlaceholder(ctx, func(placeholder *client.Client) error {
-		merger := &link.Merger{Placeholder: placeholder, Store: b.store, Logger: b.logger}
+		merger := &link.Merger{Placeholder: placeholder, Store: b.store, Logger: b.logger, ServerPassword: b.accounts.serverPassword}
 		var err error
 		sum, err = merger.Merge(ctx, userID(i), user)
 		return err

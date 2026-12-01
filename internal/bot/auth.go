@@ -229,6 +229,9 @@ func (a *accounts) setDisplayName(ctx context.Context) error {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+c.Token())
+		if a.serverPassword != "" {
+			req.Header.Set(client.ServerPasswordHeader, a.serverPassword)
+		}
 		resp, err := apiClient.Do(req)
 		if err != nil {
 			return err

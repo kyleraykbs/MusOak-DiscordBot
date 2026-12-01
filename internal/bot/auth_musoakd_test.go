@@ -33,6 +33,10 @@ func TestTheBotUsesAPrivateServersPassword(t *testing.T) {
 	if _, err := b.accounts.client(b.accounts.currentToken()).Me(context.Background()); err != nil {
 		t.Fatalf("a request as the placeholder failed: %v", err)
 	}
+	// The one request the bot makes by hand carries it too.
+	if err := b.accounts.setDisplayName(context.Background()); err != nil {
+		t.Fatalf("pinning the display name on a private server: %v", err)
+	}
 }
 
 // A linked user's session is all the bot keeps. When the server ends it - a
