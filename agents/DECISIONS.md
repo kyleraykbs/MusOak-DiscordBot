@@ -1,5 +1,19 @@
 # DECISIONS
 
+## 2026-12-01 The bot sends audio on its own steady clock
+- Decision: voice connections use `voice.NewSteadySender`
+  (`WithConnAudioSenderCreateFunc`) instead of disgo's sender. Frame n is due
+  at start + n*20ms on the monotonic clock; a late frame goes at once and the
+  rest catch up while the lag is under `maxCatchUp` (200ms), and a longer stall
+  restarts the schedule rather than bursting. The speaking flag goes out on its
+  own goroutine. The ConnSender watchdog no longer takes the tick in which a
+  DAVE hold ended for a stall.
+- Why: Kyle said the bot "gets a lil laggy". disgo's sender restarts its clock
+  after any frame 40ms late and makes the speaking websocket write inside the
+  loop, so each hiccup was time lost for good. The bot fell behind the room
+  until a drift seek (a skip) caught it up. The log also showed the watchdog
+  restarting the sender the moment a 15s DAVE hold ended.
+
 ## 2026-12-01 Control is for the bot's channel; links keep only a session
 - Decision: skip, pause, resume, seek and /leave are for people in the bot's
   voice channel (`mayControl`), and /join, /play, /search and /playlist cannot

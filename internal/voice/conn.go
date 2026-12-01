@@ -44,6 +44,9 @@ type ConnSender struct {
 	once sync.Once
 
 	played atomic.Int64 // frames the connection has actually pulled
+	// heldAt is when a pull last held its frame for a DAVE change (unix
+	// millis). A watch tick that saw a hold moved few frames on purpose.
+	heldAt atomic.Int64
 	// drainedAt is when the queue was last emptied on purpose, so a dry run
 	// can be attributed to it (unix millis; zero until the first drain).
 	drainedAt atomic.Int64
@@ -207,6 +210,13 @@ func (s *ConnSender) watch() {
 		}
 		if s.hold != nil && s.hold() {
 			continue // the frames are held for a DAVE change, not stuck
+		}
+		// A hold that ended during this tick is why it moved few frames: the
+		// queue is full because it was held, not because nothing pulls. Taking
+		// that for a stall restarted the sender the moment audio resumed.
+		if held := s.heldAt.Load(); held != 0 &&
+			time.Since(time.UnixMilli(held)) <= s.watchEveryDuration() {
+			continue
 		}
 		stalls++
 		if s.recover(stalls) {
@@ -407,6 +417,7 @@ func sinceDrain(stamp *atomic.Int64) int64 {
 // noteHeld counts a frame kept back for a DAVE epoch change, saying so once per
 // change.
 func (s *ConnSender) noteHeld() {
+	s.heldAt.Store(time.Now().UnixMilli())
 	s.statsMu.Lock()
 	s.heldFrames++
 	first := !s.holding

@@ -12,6 +12,8 @@ import (
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/snowflake/v2"
 	davesession "github.com/thomas-vilte/dave-go/session"
+
+	botvoice "github.com/kyleraykbs/MusOak-DiscordBot/internal/voice"
 )
 
 // voiceHub owns the voice side: one connection per guild, fed by the gateway
@@ -65,7 +67,10 @@ func (h *voiceHub) start(userID string) error {
 					h.mu.Unlock()
 					h.logger.Debug("voice: dave session ready", "guild", guild)
 				}),
-			)))
+			)),
+				// Frames go out on a clock that does not drift: disgo's own
+				// sender let every hiccup put the bot further behind the room.
+				voice.WithConnAudioSenderCreateFunc(botvoice.NewSteadySender))
 			return voice.NewConn(guildID, userID, update, remove, opts...)
 		}),
 	)
