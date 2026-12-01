@@ -232,7 +232,7 @@ func (b *Bot) cmdPlay(ctx context.Context, i *discordgo.InteractionCreate, data 
 		return "", err
 	}
 	track := tracks[0]
-	if _, err := b.queueTracks(ctx, userID(i), roomID, []string{track.ID}); err != nil {
+	if _, err := b.queueInChannel(ctx, userID(i), guildID, channelID, roomID, []string{track.ID}); err != nil {
 		return "", err
 	}
 
@@ -408,6 +408,29 @@ func (b *Bot) mayMoveTo(i *discordgo.InteractionCreate, channelID string) error 
 // queueTracks puts the songs in the requester's own part of the room's queue:
 // under their account when linked, under the placeholder (attributed to them
 // in the store) when not.
+// queueInChannel is queueTracks into a voice channel's room. The room the bot
+// remembers for the channel may be one the server no longer has - musoakd
+// restarted, or closed it while the bot was out of the channel - and the
+// queue is the first thing to find that out, before any join could. That room
+// is replaced the way a join replaces it (songs queued through Discord come
+// along) and the songs go into the new one.
+func (b *Bot) queueInChannel(ctx context.Context, discordID, guildID, channelID, roomID string, trackIDs []string) (int, error) {
+	added, err := b.queueTracks(ctx, discordID, roomID, trackIDs)
+	if !client.IsNotFound(err) {
+		return added, err
+	}
+	// A 404 here may be the room or something else the queue named; joining
+	// says which. A room that is still there is handed back as it is.
+	room, joinErr := b.joinRoomAsPlaceholder(ctx, guildID, channelID, roomID)
+	if joinErr != nil {
+		return 0, joinErr
+	}
+	if room.RoomID == roomID {
+		return 0, err
+	}
+	return b.queueTracks(ctx, discordID, room.RoomID, trackIDs)
+}
+
 func (b *Bot) queueTracks(ctx context.Context, discordID, roomID string, trackIDs []string) (int, error) {
 	linked, err := b.accounts.withUser(ctx, discordID, func(c *client.Client) error {
 		// Their own account: the items are theirs by membership, nothing to
@@ -533,7 +556,11 @@ func (b *Bot) cmdPlaylist(ctx context.Context, i *discordgo.InteractionCreate, d
 	if len(trackIDs) == 0 {
 		return "", fmt.Errorf("%q has no songs in it", name)
 	}
-	added, err := b.queueTracks(ctx, userID(i), roomID, trackIDs)
+	guildID, channelID, err := b.voiceTarget(i)
+	if err != nil {
+		return "", err
+	}
+	added, err := b.queueInChannel(ctx, userID(i), guildID, channelID, roomID, trackIDs)
 	if err != nil {
 		return "", err
 	}

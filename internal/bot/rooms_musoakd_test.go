@@ -166,6 +166,56 @@ func TestAGoneRoomOpensAFreshOneAndKeepsTheQueue(t *testing.T) {
 	}
 }
 
+// /play queues before it joins, so with the bot out of the channel the queue is
+// what meets a remembered room the server no longer has - after a musoakd
+// restart, every one of them. It used to answer "room not found (404)"; the
+// song goes into a fresh room for the channel instead.
+func TestQueueingIntoAGoneRoomOpensAFreshOne(t *testing.T) {
+	base := musoakdtest.StartServer(t)
+	ctx := context.Background()
+	ph := musoakdtest.Register(t, base, testPlaceholderUser)
+	song := musoakdtest.Import(t, ph, "Alpha Song.wav", 1.2)
+	room, err := ph.CreateRoom(ctx, "Squiddy", "everyone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.SetRoom(ctx, "g1", "c1", room.RoomID); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Leave(ctx); err != nil { // the last member leaving closes it
+		t.Fatal(err)
+	}
+	b := testBot(t, base, store)
+
+	added, err := b.queueInChannel(ctx, "discord-1", "g1", "c1", room.RoomID, []string{song})
+	if err != nil {
+		t.Fatalf("queueing into a gone room: %v", err)
+	}
+	if added != 1 {
+		t.Errorf("added %d songs, want 1", added)
+	}
+	fresh, ok, err := store.RoomFor(ctx, "g1", "c1")
+	if err != nil || !ok || fresh == room.RoomID {
+		t.Fatalf("the mapping is (%q, %v, %v), want a fresh room", fresh, ok, err)
+	}
+	joined, err := ph.JoinRoom(ctx, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := joined.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Queues[joined.MemberID]) != 1 && snap.Current == nil {
+		t.Fatalf("the fresh room does not hold the song: %+v", snap)
+	}
+}
+
 // The bot leaving its voice channel does not end the room. Its placeholder
 // made the room, so it is the room's host, and the host leaving ends a room for
 // everybody - web listeners included. It goes away instead, and what Discord
