@@ -93,19 +93,42 @@ func TestALongStallIsNotChasedWithABurst(t *testing.T) {
 	}
 }
 
-// The speaking flag is a websocket write, and disgo made it inside the audio
-// loop: a slow gateway was a gap in the audio. It goes out on the side now.
-func TestASlowSpeakingFlagDoesNotHoldTheAudio(t *testing.T) {
-	slow := func(ctx context.Context, _ voice.SpeakingFlags) error {
-		select {
-		case <-time.After(400 * time.Millisecond):
-		case <-ctx.Done():
-		}
+// The speaking flag is a websocket write. A gateway that never answers holds
+// the start of the audio for speakingFirstWait at most, and then the audio
+// flows on its own clock.
+func TestAStuckSpeakingFlagHoldsTheAudioOnlyBriefly(t *testing.T) {
+	stuck := func(ctx context.Context, _ voice.SpeakingFlags) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	got := runFor(t, &endlessFrames{}, stuck, 2*time.Second)
+	// One second waiting for the flag, one second of audio.
+	if got < 44 || got > 56 {
+		t.Fatalf("wrote %d frames in 2s behind a stuck speaking flag, want about 50", got)
+	}
+}
+
+// Discord wants the speaking flag before the audio it announces: the first
+// frame does not leave until the flag has.
+func TestTheSpeakingFlagGoesBeforeTheAudio(t *testing.T) {
+	var flagAt atomic.Int64
+	speaking := func(context.Context, voice.SpeakingFlags) error {
+		time.Sleep(50 * time.Millisecond)
+		flagAt.CompareAndSwap(0, time.Now().UnixNano())
 		return nil
 	}
-	got := runFor(t, &endlessFrames{}, slow, 500*time.Millisecond)
-	if got < 22 {
-		t.Fatalf("wrote %d frames in 500ms behind a slow speaking flag, want about 25", got)
+	w := &writes{}
+	s := newSteadySender(discardLogger(), &endlessFrames{}, w.write, speaking)
+	s.Open()
+	time.Sleep(200 * time.Millisecond)
+	s.Close()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.at) == 0 || flagAt.Load() == 0 {
+		t.Fatalf("frames %d, flag sent %v", len(w.at), flagAt.Load() != 0)
+	}
+	if w.at[0].UnixNano() < flagAt.Load() {
+		t.Fatal("the first frame went before the speaking flag")
 	}
 }
 

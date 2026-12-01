@@ -84,6 +84,11 @@ type ConnSender struct {
 	// watchdog goroutine touches it.
 	rebuilds int
 
+	// broken reports a connection that takes audio but whose listeners cannot
+	// hear it - its DAVE session lost its epoch and did not get it back. Frames
+	// leave at the right pace, so only asking catches it. Nil means never.
+	broken func() bool
+
 	mu       sync.Mutex
 	provider *pullProvider // the current install
 	// onGiveUp is told when the watchdog gives up on the audio, so the bot is
@@ -98,6 +103,21 @@ func (s *ConnSender) OnGiveUp(fn func()) {
 	s.mu.Lock()
 	s.onGiveUp = fn
 	s.mu.Unlock()
+}
+
+// WatchHealth names how to tell a connection whose audio is going out unheard;
+// the watchdog rebuilds such a connection the way it rebuilds a stalled one.
+func (s *ConnSender) WatchHealth(broken func() bool) {
+	s.mu.Lock()
+	s.broken = broken
+	s.mu.Unlock()
+}
+
+func (s *ConnSender) isBroken() bool {
+	s.mu.Lock()
+	broken := s.broken
+	s.mu.Unlock()
+	return broken != nil && broken()
 }
 
 // giveUp closes the sender and says so.
@@ -198,6 +218,18 @@ func (s *ConnSender) watch() {
 			return
 		case <-timer.C:
 		}
+		if s.isBroken() {
+			// Audio is leaving and nobody can decrypt it: DAVE's own
+			// recovery gave up, and only a fresh connection - a fresh session
+			// that Discord adds to the call - brings the sound back.
+			s.logger.Warn("voice: the call's encryption is broken; rebuilding the connection",
+				"rebuilds", s.rebuilds)
+			if s.rebuild() {
+				stalls = 0
+				last = s.played.Load()
+			}
+			continue
+		}
 		played := s.played.Load()
 		moved := played - last
 		last = played
@@ -280,6 +312,12 @@ func (s *ConnSender) recover(stalls int) bool {
 	if stalls < s.giveUpAfterStalls() {
 		return false
 	}
+	return s.rebuild()
+}
+
+// rebuild replaces the connection, or gives up on the audio when it cannot (or
+// has already rebuilt as often as it may). It reports whether it rebuilt.
+func (s *ConnSender) rebuild() bool {
 	if s.reconnect == nil || s.rebuilds >= s.rebuildLimit {
 		s.logger.Error("voice: the voice connection will not take audio; giving up on it",
 			"queued_frames", len(s.queue), "rebuilds", s.rebuilds)

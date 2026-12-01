@@ -221,6 +221,30 @@ func TestAStalledConnectionIsRebuilt(t *testing.T) {
 	}
 }
 
+// A call whose DAVE session lost its epoch takes every frame on time and plays
+// none of them: the pace looks healthy, so only asking finds it, and the fix is
+// the same fresh connection a stall gets.
+func TestAConnectionWithBrokenEncryptionIsRebuilt(t *testing.T) {
+	conn := &fakeConn{}
+	fresh := &fakeConn{}
+	var rebuilt atomic.Int32
+	var broken atomic.Bool
+	sender := NewConnSender(conn, 8, nil, nil, func(ctx context.Context) (voice.Conn, error) {
+		rebuilt.Add(1)
+		broken.Store(false) // the fresh connection has a fresh session
+		return fresh, nil
+	})
+	sender.WatchHealth(broken.Load)
+	sender.tune(20*time.Millisecond, 100)
+
+	broken.Store(true)
+	waitFor(t, 2*time.Second, "the connection to be rebuilt", func() bool { return fresh.providerFor() != nil })
+	time.Sleep(100 * time.Millisecond)
+	if got := rebuilt.Load(); got != 1 {
+		t.Fatalf("the sender asked for %d rebuilds, want 1", got)
+	}
+}
+
 // dyingConn takes exactly one frame from each provider it is handed and then
 // goes quiet, which is what a sender whose UDP socket has closed does: the
 // install dies on its first frame. One frame per install is not a connection

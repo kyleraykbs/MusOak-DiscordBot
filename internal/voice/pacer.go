@@ -28,8 +28,8 @@ import (
 // catch up, as long as the lag is under maxCatchUp; a stall longer than that is
 // not chased - the schedule starts over from now, because a burst of that much
 // audio overruns the listeners' jitter buffers and is heard as a jump anyway.
-// The speaking flag goes out on its own goroutine, so the gateway is never what
-// the audio waits on.
+// The speaking flag goes out on its own goroutine: the first frame of a run
+// waits for it (briefly - Discord wants it first), nothing else does.
 func NewSteadySender(logger *slog.Logger, provider voice.OpusFrameProvider, conn voice.Conn) voice.AudioSender {
 	return newSteadySender(logger, provider,
 		func(frame []byte) error {
@@ -63,7 +63,7 @@ type steadySender struct {
 
 	// speak carries the latest speaking flag to the goroutine that sends it.
 	// One slot: a flag that is superseded before it went out need not go.
-	speak chan voice.SpeakingFlags
+	speak chan speakingFlag
 
 	// Only the send loop touches these.
 	speaking     bool
@@ -83,9 +83,21 @@ func newSteadySender(logger *slog.Logger, provider voice.OpusFrameProvider, writ
 		interval:    frameMs * time.Millisecond,
 		ctx:         ctx,
 		cancel:      cancel,
-		speak:       make(chan voice.SpeakingFlags, 1),
+		speak:       make(chan speakingFlag, 1),
 	}
 }
+
+// speakingFlag is one flag on its way to the gateway; sent is closed once it
+// went (or was given up on).
+type speakingFlag struct {
+	flag voice.SpeakingFlags
+	sent chan struct{}
+}
+
+// speakingFirstWait is how long the first frame of a run of audio waits for
+// its speaking flag: Discord wants the flag before the audio, and a gateway
+// slower than this is not worth more silence.
+const speakingFirstWait = time.Second
 
 // Open starts sending. The connection calls it once, right after building the
 // sender.
@@ -158,7 +170,16 @@ func (s *steadySender) send() bool {
 	if !s.speaking {
 		s.speaking = true
 		s.silentFrames = silentFramesAfterAudio
-		s.announceFlag(voice.SpeakingFlagMicrophone)
+		// Discord wants the speaking flag before the audio it announces, so
+		// the first frame of a run waits for it - briefly; the frames behind
+		// it catch up.
+		sent := s.announceFlag(voice.SpeakingFlagMicrophone)
+		select {
+		case <-sent:
+		case <-time.After(speakingFirstWait):
+		case <-s.ctx.Done():
+			return true
+		}
 	}
 	return s.sent(s.write(frame))
 }
@@ -177,16 +198,18 @@ func (s *steadySender) sent(err error) bool {
 }
 
 // announceFlag hands the speaking flag to its goroutine, replacing one that has
-// not gone out yet.
-func (s *steadySender) announceFlag(flag voice.SpeakingFlags) {
+// not gone out yet, and returns what closes once it has.
+func (s *steadySender) announceFlag(flag voice.SpeakingFlags) <-chan struct{} {
+	next := speakingFlag{flag: flag, sent: make(chan struct{})}
 	for {
 		select {
-		case s.speak <- flag:
-			return
+		case s.speak <- next:
+			return next.sent
 		default:
 		}
 		select {
-		case <-s.speak:
+		case superseded := <-s.speak:
+			close(superseded.sent)
 		default:
 		}
 	}
@@ -198,10 +221,11 @@ func (s *steadySender) announce() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case flag := <-s.speak:
+		case next := <-s.speak:
 			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-			err := s.setSpeaking(ctx, flag)
+			err := s.setSpeaking(ctx, next.flag)
 			cancel()
+			close(next.sent)
 			if err != nil && s.ctx.Err() == nil && !errors.Is(err, voice.ErrGatewayNotConnected) {
 				s.logger.Warn("voice: setting the speaking flag", "error", err)
 			}

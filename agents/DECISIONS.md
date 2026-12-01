@@ -1,5 +1,17 @@
 # DECISIONS
 
+## 2026-12-01 A call with broken DAVE is rebuilt; commits wait 5s, not 15s
+- Decision: the ConnSender watchdog asks `voiceHub.daveBroken` each tick, and
+  rebuilds the connection when the guild's DAVE session has been degraded
+  (`State().DegradedSince`) for over `daveBrokenAfter` (12s). DAVE sessions use
+  `WithRecoveryTimeout(5s)`. The steady sender's first frame of a run waits up
+  to 1s for its speaking flag to go out.
+- Why: Kyle heard nothing after a join at 07:22. Discord never confirmed the
+  bot's commit, dave-go's recovery failed three times and logged "a full voice
+  reconnect is required", and nothing acted on it, so frames went out under
+  keys no listener had. The 15s commit timeout was also the slow start on every
+  join where the commit went unconfirmed (07:14 as well).
+
 ## 2026-12-01 The bot sends audio on its own steady clock
 - Decision: voice connections use `voice.NewSteadySender`
   (`WithConnAudioSenderCreateFunc`) instead of disgo's sender. Frame n is due
