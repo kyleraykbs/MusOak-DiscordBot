@@ -36,9 +36,14 @@ playlists (copied in order, name collisions get " (from Discord)"), favorites,
 their provider order when they have none, past listens, and the songs still
 queued in a room move onto their own queue.
 
-`/link` opens a form; the credentials go to the configured server only. The
-bot stores the session and re-logs in with the credentials when the 30-day
-session expires, so linking is one time.
+`/link` opens a form; the password signs in once, to the configured server,
+and is not kept: the bot keeps only the session. A session lasts while it is
+used; when the server ends it (a password change signs everything else out)
+the link is dropped and the person is asked to `/link` again.
+
+Only the people in the bot's voice channel can skip, pause, resume, seek,
+`/leave`, or move it to another channel; a bot in no channel can be brought
+anywhere. Rooms are named "Server · Channel".
 
 ## Rooms are voice channels
 
@@ -73,10 +78,11 @@ listen along.
    |---|---|
    |`token`|Discord bot token; `MUSOAK_DISCORD_TOKEN` wins over the file|
    |`serverURL`|the musoak server|
+   |`serverPassword`|the server's own password, for a private server; `MUSOAK_SERVER_PASSWORD` wins over the file (NixOS: `serverPasswordFile`)|
    |`guilds`|servers to register commands in. Empty = every server the bot is in, registered the moment it is invited (a global set would take an hour to appear)|
    |`account.username/password`|the placeholder account; `MUSOAK_DISCORD_PASSWORD` wins over the file, like the token|
    |`account.displayName`|defaults to `"Discord Bot"`, pinned on every start|
-   |`state`|sqlite path, default `$XDG_DATA_HOME/musoak-discord-bot/state.db` (mode 0600 — it holds credentials)|
+   |`state`|sqlite path, default `$XDG_DATA_HOME/musoak-discord-bot/state.db` (mode 0600 — it holds session tokens)|
    |`cacheDir`|media cache, default `$XDG_CACHE_HOME/musoak-discord-bot`|
    |`audioBufferMs`|audio queued ahead of the voice connection, default 2000. The bot plays that far behind the room; the follower's drift tolerance sits past it|
    |`audioVolume`|gain before encoding, default 0.125. Music is mastered hot; the encoder has no headroom to give back|

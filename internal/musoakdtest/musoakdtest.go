@@ -35,6 +35,18 @@ import (
 // pin.
 func StartServer(t *testing.T) string {
 	t.Helper()
+	return startServer(t, "")
+}
+
+// StartPrivateServer is StartServer for a server that asks for its own
+// password (serverPassword) before anything else.
+func StartPrivateServer(t *testing.T, password string) string {
+	t.Helper()
+	return startServer(t, password)
+}
+
+func startServer(t *testing.T, password string) string {
+	t.Helper()
 	bin := os.Getenv("MUSOAKD")
 	if bin == "" {
 		looked, err := exec.LookPath("musoakd")
@@ -56,8 +68,8 @@ func StartServer(t *testing.T) string {
 	// The server imports files only from folders its config names. The songs
 	// a test writes (WriteWAV) land in the test's own temporary folders, which
 	// all sit under one parent: that is the folder named.
-	config := fmt.Sprintf("{\"listen\":%q,\"storageDir\":%q,\"media\":{\"importDirs\":[%q]}}\n",
-		addr, filepath.Join(dir, "storage"), filepath.Dir(dir))
+	config := fmt.Sprintf("{\"listen\":%q,\"storageDir\":%q,\"serverPassword\":%q,\"rateLimit\":{\"loginPerMinute\":600},\"media\":{\"importDirs\":[%q]}}\n",
+		addr, filepath.Join(dir, "storage"), password, filepath.Dir(dir))
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -149,14 +161,14 @@ func WriteWAV(t *testing.T, name string, seconds float64) string {
 }
 
 // Register makes an account on the server and returns a client holding its
-// token.
-func Register(t *testing.T, base, name string) *client.Client {
+// token. options go to every client it makes (a private server's password).
+func Register(t *testing.T, base, name string, options ...client.Option) *client.Client {
 	t.Helper()
-	auth, err := client.New(base).Register(context.Background(), name, "secret")
+	auth, err := client.New(base, options...).Register(context.Background(), name, "secret")
 	if err != nil {
 		t.Fatalf("register %s: %v", name, err)
 	}
-	return client.New(base, client.WithToken(auth.Token))
+	return client.New(base, append(options, client.WithToken(auth.Token))...)
 }
 
 // Counter counts the requests that reached a server, by method and path.

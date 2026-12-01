@@ -43,11 +43,11 @@
         "nixpkgs-ytdlp": "nixpkgs-ytdlp"
       },
       "locked": {
-        "lastModified": 1796126353,
-        "narHash": "sha256-XSa5y90Vca48DEPJU0lAtWg/GQb09Cwys5u98aW3zKY=",
+        "lastModified": 1796128386,
+        "narHash": "sha256-n9AsSqd6qHtJ/nnplu5LgmhWXST/keOIhoMu+V6i5hg=",
         "owner": "kyleraykbs",
         "repo": "MusOak",
-        "rev": "c3edf7d0d6324dd5763a80cec1ae79b5c655400d",
+        "rev": "2713227c3d3936d7c498123481239702c14ab0dc",
         "type": "github"
       },
       "original": {

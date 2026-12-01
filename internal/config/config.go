@@ -54,6 +54,10 @@ type Config struct {
 	Token string `json:"token"`
 	// ServerURL is the musoak server this bot talks to.
 	ServerURL string `json:"serverURL"`
+	// ServerPassword is the MusOak server's own password, for a private
+	// server (its serverPassword setting); sent with every request. The
+	// MUSOAK_SERVER_PASSWORD environment variable wins over the file.
+	ServerPassword string `json:"serverPassword,omitempty"`
 	// Guilds are the Discord servers the bot serves. Empty means every server
 	// it is in, registered the moment it is invited.
 	Guilds []string `json:"guilds"`
@@ -223,6 +227,9 @@ func applyEnv(cfg *Config) {
 	// that keeps one out of the file keeps the other out too.
 	if password := os.Getenv("MUSOAK_DISCORD_PASSWORD"); password != "" {
 		cfg.Account.Password = password
+	}
+	if password := os.Getenv("MUSOAK_SERVER_PASSWORD"); password != "" {
+		cfg.ServerPassword = password
 	}
 }
 

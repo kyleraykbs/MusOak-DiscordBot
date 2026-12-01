@@ -83,6 +83,34 @@ type ConnSender struct {
 
 	mu       sync.Mutex
 	provider *pullProvider // the current install
+	// onGiveUp is told when the watchdog gives up on the audio, so the bot is
+	// not left sitting silent in the channel.
+	onGiveUp func()
+}
+
+// OnGiveUp names what to do when the sender gives up on the connection: every
+// rebuild has failed, and nothing sent from here on will be heard. It runs on
+// its own goroutine, once. Closing the sender is not giving up.
+func (s *ConnSender) OnGiveUp(fn func()) {
+	s.mu.Lock()
+	s.onGiveUp = fn
+	s.mu.Unlock()
+}
+
+// giveUp closes the sender and says so.
+func (s *ConnSender) giveUp() {
+	select {
+	case <-s.done:
+		return // already closed: whoever closed it is not waiting to hear
+	default:
+	}
+	s.close()
+	s.mu.Lock()
+	fn := s.onGiveUp
+	s.mu.Unlock()
+	if fn != nil {
+		go fn()
+	}
 }
 
 // NewConnSender attaches a frame provider to the connection and returns the
@@ -245,7 +273,7 @@ func (s *ConnSender) recover(stalls int) bool {
 	if s.reconnect == nil || s.rebuilds >= s.rebuildLimit {
 		s.logger.Error("voice: the voice connection will not take audio; giving up on it",
 			"queued_frames", len(s.queue), "rebuilds", s.rebuilds)
-		s.close()
+		s.giveUp()
 		return false
 	}
 	// The provider is not the fault, the connection is: rebuild it — a fresh
@@ -257,7 +285,7 @@ func (s *ConnSender) recover(stalls int) bool {
 	if err != nil {
 		s.logger.Error("voice: could not rebuild the voice connection; giving up on the audio",
 			"error", err, "queued_frames", len(s.queue))
-		s.close()
+		s.giveUp()
 		return false
 	}
 	s.rebuilds++

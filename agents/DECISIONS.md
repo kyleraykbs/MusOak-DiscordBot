@@ -1,5 +1,29 @@
 # DECISIONS
 
+## 2026-12-01 Control is for the bot's channel; links keep only a session
+- Decision: skip, pause, resume, seek and /leave are for people in the bot's
+  voice channel (`mayControl`), and /join, /play, /search and /playlist cannot
+  pull the bot out of a channel unless the person is in it (`mayMoveTo`); a bot
+  in no channel can be brought anywhere. Rooms are named "Server · Channel"
+  (`roomName`). /link keeps only the session token: the password column is
+  always '' and old ones are wiped (and vacuumed) on open; a session the
+  server ended drops the link with "`/link` again" (`ErrSessionEnded`). The
+  server treats an unknown token as nobody signed in rather than refusing it,
+  so a linked session is confirmed with `Me` every `linkCheckEvery` (5 min);
+  a 401 that the placeholder also gets is the bot's server password, and
+  drops nobody. Every MusOak client comes from `accounts.client`, carrying
+  `serverPassword` (`MUSOAK_SERVER_PASSWORD`, module `serverPasswordFile`).
+  DAVE sessions are per guild (a conn create hook keys them). A sender that
+  gives up calls `OnGiveUp`, and the guild's join is rebuilt after 5 s × the
+  attempt, up to 3 within 5 minutes, then the bot leaves the channel. The
+  restart rejoin runs per guild once its state (voice states) is in - from
+  Open for those already in, and from GuildCreate for the rest - once per
+  server per start.
+- Why: Kyle chose all of these after the 2026-12-01 audit ("only people in the
+  bot's voice channel can control/move it", "name rooms server channel",
+  "storing the password is really bad ... lets do tokens"), and asked for an
+  optional server-wide password on MusOak.
+
 ## 2026-12-01 The placeholder never leaves a room; the bot's rooms are remote
 - Decision: the bot no longer calls Leave as the placeholder when it leaves a
   voice channel (`leaveVoice`): it closes its connection and the server shows
@@ -21,13 +45,8 @@
   every room, so the bot's /leave and its empty-channel leave were ending rooms
   web listeners were in. Kyle asked for the bot's rooms to be "everyone on
   their own device" and for an audit; these are its confirmed bugs.
-- Open (needs Kyle): who may control the bot (any guild member can skip, pause,
-  seek, leave, or move it to another channel, and the placeholder's host rights
-  bypass the room's controls); rooms are adopted by channel name, so two guilds
-  with a "General" would share one; one DAVE session is shared across guilds;
-  a sender that gives up leaves the bot silent in the channel; a restart can
-  skip channels whose voice states have not arrived yet; /link keeps the MusOak
-  password to sign in again.
+- Open at the time: control, room names, DAVE, the silent sender, restart
+  rejoin, and the kept /link password - settled in the next entry.
 
 ## 2026-10-14 Audio consistency stays in Go; no Python rewrite
 - Decision: the audio-inconsistency work targets the existing Go pipeline

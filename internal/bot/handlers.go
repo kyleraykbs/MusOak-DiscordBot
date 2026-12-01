@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -70,6 +71,9 @@ func (b *Bot) dispatch(i *discordgo.InteractionCreate, data discordgo.Applicatio
 	case "join":
 		return b.cmdJoin(ctx, i, data)
 	case "leave":
+		if err := b.mayControl(i); err != nil {
+			return "", err
+		}
 		b.leaveVoice(ctx, i.GuildID)
 		return "Left the voice channel — the room keeps its queue.", nil
 	case "play":
@@ -84,6 +88,14 @@ func (b *Bot) dispatch(i *discordgo.InteractionCreate, data discordgo.Applicatio
 		return b.cmdQueue(ctx, i)
 	case "now":
 		return b.cmdNow(ctx, i)
+	case "skip", "pause", "resume", "seek":
+		// Steering what everybody in the channel hears is for the people
+		// hearing it.
+		if err := b.mayControl(i); err != nil {
+			return "", err
+		}
+	}
+	switch data.Name {
 	case "skip":
 		return b.roomControl(ctx, i, "skip")
 	case "pause":
@@ -134,7 +146,7 @@ func (b *Bot) respondLinkForm(i *discordgo.InteractionCreate) {
 		Data: &discordgo.InteractionResponseData{
 			CustomID: "link-modal",
 			Title:    "Link your MusOak account",
-			Content:  "Your credentials go to the server you configured, nowhere else.",
+			Content:  "Your password signs you in once and is not kept.",
 			Components: []discordgo.MessageComponent{
 				&discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 					&discordgo.TextInput{
@@ -182,6 +194,9 @@ func (b *Bot) cmdJoin(ctx context.Context, i *discordgo.InteractionCreate, data 
 		}
 		channelID = vs.ChannelID
 	}
+	if err := b.mayMoveTo(i, channelID); err != nil {
+		return "", err
+	}
 	if _, err := b.startGuild(ctx, i.GuildID, channelID); err != nil {
 		return "", err
 	}
@@ -203,6 +218,9 @@ func (b *Bot) cmdPlay(ctx context.Context, i *discordgo.InteractionCreate, data 
 	// soon as there is a connection to play it through.
 	guildID, channelID, err := b.voiceTarget(i)
 	if err != nil {
+		return "", err
+	}
+	if err := b.mayMoveTo(i, channelID); err != nil {
 		return "", err
 	}
 	roomID, err := b.ensureRoom(ctx, guildID, channelID)
@@ -339,7 +357,52 @@ func (b *Bot) playRoom(ctx context.Context, i *discordgo.InteractionCreate) (str
 	if err != nil {
 		return "", err
 	}
+	if err := b.mayMoveTo(i, channelID); err != nil {
+		return "", err
+	}
 	return b.startGuild(ctx, guildID, channelID)
+}
+
+// botChannel is the voice channel the bot is in in this server, "" when none.
+func (b *Bot) botChannel(guildID string) string {
+	g := b.guild(guildID)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.voiceChannel
+}
+
+// invokerChannel is the voice channel the person who ran a command is in.
+func (b *Bot) invokerChannel(i *discordgo.InteractionCreate) string {
+	vs, err := b.session.State.VoiceState(i.GuildID, userID(i))
+	if err != nil || vs == nil {
+		return ""
+	}
+	return vs.ChannelID
+}
+
+// mayControl lets only the people in the bot's voice channel steer it: skip,
+// pause, resume, seek and leave are for those hearing it. A bot in no channel
+// has nobody to protect.
+func (b *Bot) mayControl(i *discordgo.InteractionCreate) error {
+	if i.GuildID == "" {
+		return errors.New("this only works in a server")
+	}
+	here := b.botChannel(i.GuildID)
+	if here == "" || b.invokerChannel(i) == here {
+		return nil
+	}
+	return fmt.Errorf("only people in <#%s> with me can do that", here)
+}
+
+// mayMoveTo lets a command bring the bot to channelID: always when it is in no
+// channel or already there, and otherwise only for somebody in the channel it
+// is in now - nobody outside can pull it away from the people listening.
+func (b *Bot) mayMoveTo(i *discordgo.InteractionCreate, channelID string) error {
+	here := b.botChannel(i.GuildID)
+	if here == "" || here == channelID || b.invokerChannel(i) == here {
+		return nil
+	}
+	return fmt.Errorf("I'm playing in <#%s> — only people there can move me", here)
 }
 
 // queueTracks puts the songs in the requester's own part of the room's queue:
@@ -709,7 +772,7 @@ func (b *Bot) cmdUnlink(ctx context.Context, i *discordgo.InteractionCreate) (st
 	}
 	// Revoke the stored session; a failure here only leaves a token to expire.
 	go func() {
-		c := client.New(b.accounts.serverURL, client.WithToken(link.Token))
+		c := b.accounts.client(link.Token)
 		if err := c.Logout(context.Background()); err != nil {
 			b.logger.Debug("bot: logout of an unlinked account", "error", err)
 		}
@@ -725,15 +788,16 @@ func (b *Bot) linkFromModal(i *discordgo.InteractionCreate) string {
 	if username == "" || password == "" {
 		return "Both fields are needed."
 	}
-	auth, err := client.New(b.accounts.serverURL).Login(ctx, username, password)
+	auth, err := b.accounts.client("").Login(ctx, username, password)
 	if err != nil {
 		return "Could not sign in: " + err.Error()
 	}
-	if err := b.store.PutLink(ctx, linkFor(userID(i), username, password, auth.Token)); err != nil {
+	// The session is what is kept; the password is not, anywhere.
+	if err := b.store.PutLink(ctx, linkFor(userID(i), username, auth.Token)); err != nil {
 		return "Could not save the link: " + err.Error()
 	}
 
-	user := client.New(b.accounts.serverURL, client.WithToken(auth.Token))
+	user := b.accounts.client(auth.Token)
 	var sum link.Summary
 	err = b.accounts.withPlaceholder(ctx, func(placeholder *client.Client) error {
 		merger := &link.Merger{Placeholder: placeholder, Store: b.store, Logger: b.logger}
@@ -953,11 +1017,10 @@ func optionInt(data discordgo.ApplicationCommandInteractionData, name string) in
 }
 
 // linkFor is the stored link a successful login creates.
-func linkFor(discordID, username, password, token string) state.Link {
+func linkFor(discordID, username, token string) state.Link {
 	return state.Link{
 		DiscordID: discordID,
 		Username:  username,
-		Password:  password,
 		Token:     token,
 		LinkedAt:  time.Now(),
 	}

@@ -27,6 +27,10 @@ type guildState struct {
 	// emptyTimer counts down the grace before leaving a channel nobody is
 	// left in.
 	emptyTimer *time.Timer
+	// audioRestarts counts the joins rebuilt because the audio gave up, within
+	// audioRestartWindow of each other.
+	audioRestarts    int
+	lastAudioRestart time.Time
 }
 
 // participantRun is one live participant: the room it follows and how to end it.
@@ -128,7 +132,7 @@ func (b *Bot) ensureRoom(ctx context.Context, guildID, channelID string) (string
 		return roomID, nil
 	}
 
-	name := b.channelName(channelID)
+	name := b.roomName(guildID, channelID)
 
 	// A room with this channel's name may already be there: the bot was
 	// restarted with a fresh state, or the room was left behind. Rejoining it
@@ -167,16 +171,24 @@ func (b *Bot) ensureRoom(ctx context.Context, guildID, channelID string) (string
 	return created.RoomID, nil
 }
 
-// channelName is what the room for a voice channel is called. Without a
-// gateway state to ask — in tests — the channel's own id stands in.
-func (b *Bot) channelName(channelID string) string {
-	if b.session == nil || b.session.State == nil {
-		return channelID
+// roomName is what the room for a voice channel is called: "Server · Channel".
+// The server's name keeps two Discord servers that both have a "General" from
+// sharing one room - a room the bot did not remember is found again by its
+// name. Without a gateway state to ask (in tests) the ids stand in.
+func (b *Bot) roomName(guildID, channelID string) string {
+	channel, server := channelID, guildID
+	if b.session != nil && b.session.State != nil {
+		if found, err := b.session.State.Channel(channelID); err == nil && found.Name != "" {
+			channel = found.Name
+		}
+		if found, err := b.session.State.Guild(guildID); err == nil && found.Name != "" {
+			server = found.Name
+		}
 	}
-	if channel, err := b.session.State.Channel(channelID); err == nil && channel.Name != "" {
-		return channel.Name
+	if server == "" {
+		return channel
 	}
-	return channelID
+	return server + " · " + channel
 }
 
 // existingRoomFor finds a room this channel should use instead of a new one:
@@ -407,7 +419,7 @@ func (b *Bot) startParticipant(ctx context.Context, g *guildState, guildID, chan
 	reconnect := func(ctx context.Context) (disgovoice.Conn, error) {
 		return b.voice.reconnect(ctx, guildID, channelID)
 	}
-	sender := voice.NewConnSender(conn, bufferFrames, b.logger, b.voice.shouldHoldFrames, reconnect)
+	sender := voice.NewConnSender(conn, bufferFrames, b.logger, b.voice.holdFrames(guildID), reconnect)
 	sink := voice.NewSink("ffmpeg", sender, b.logger)
 	bitrate := b.cfg.AudioBitrateKbps
 	if bitrate <= 0 {
@@ -440,6 +452,10 @@ func (b *Bot) startParticipant(ctx context.Context, g *guildState, guildID, chan
 	g.voiceChannel = channelID
 	g.run = run
 	g.mu.Unlock()
+
+	// A sender that gave up is a bot sitting silent in the channel while the
+	// room plays on: the whole join is rebuilt instead.
+	sender.OnGiveUp(func() { b.restartAfterSilence(g, run, guildID, channelID) })
 
 	// How far behind the room the audio actually is: the buffer is a delay by
 	// design, and this is the number to watch when it stops feeling like one.
@@ -545,6 +561,61 @@ func (b *Bot) reopenAfterClose(g *guildState, run *participantRun, guildID, chan
 	}
 	if _, err := b.startGuild(b.ctx, guildID, channelID); err != nil {
 		b.logger.Warn("bot: could not reopen the room", "channel", channelID, "error", err)
+	}
+}
+
+// The audio giving up is answered by rebuilding the join a few times, further
+// apart each time; past that the bot leaves rather than sit silent in a call.
+var (
+	audioRestartDelay  = 5 * time.Second
+	audioRestartWindow = 5 * time.Minute
+)
+
+const audioRestartLimit = 3
+
+// restartAfterSilence rebuilds the guild's voice connection and participant
+// once run's audio has given up - while run is still the guild's current one:
+// a /leave or a move since then is what the guild wants instead.
+func (b *Bot) restartAfterSilence(g *guildState, run *participantRun, guildID, channelID string) {
+	g.mu.Lock()
+	if g.run != run {
+		g.mu.Unlock()
+		return
+	}
+	now := time.Now()
+	if now.Sub(g.lastAudioRestart) < audioRestartWindow {
+		g.audioRestarts++
+	} else {
+		g.audioRestarts = 1
+	}
+	g.lastAudioRestart = now
+	tries := g.audioRestarts
+	g.run = nil
+	g.mu.Unlock()
+	run.stop()
+
+	if tries > audioRestartLimit {
+		b.logger.Error("bot: the audio keeps failing; leaving the voice channel",
+			"guild", guildID, "channel", channelID, "restarts", tries-1)
+		b.leaveVoice(b.ctx, guildID)
+		return
+	}
+	b.logger.Warn("bot: the audio gave up; rejoining the voice channel",
+		"guild", guildID, "channel", channelID, "attempt", tries)
+	b.voice.drop(b.ctx, guildID)
+	select {
+	case <-b.ctx.Done():
+		return
+	case <-time.After(audioRestartDelay * time.Duration(tries)):
+	}
+	g.mu.Lock()
+	wanted := g.voiceChannel == channelID
+	g.mu.Unlock()
+	if !wanted {
+		return // left or moved while waiting
+	}
+	if _, err := b.startGuild(b.ctx, guildID, channelID); err != nil {
+		b.logger.Warn("bot: could not rejoin after the audio gave up", "channel", channelID, "error", err)
 	}
 }
 

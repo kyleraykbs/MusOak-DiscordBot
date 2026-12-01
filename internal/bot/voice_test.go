@@ -95,3 +95,78 @@ func TestAnEmptyChannelIsOneWithNoPeopleInIt(t *testing.T) {
 		t.Error("somebody in another channel counted as a listener")
 	}
 }
+
+// Only the people in the bot's voice channel steer it or move it; a bot in no
+// channel can be brought anywhere.
+func TestOnlyPeopleWithTheBotControlIt(t *testing.T) {
+	session, err := discordgo.New("Bot test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.State.User = &discordgo.User{ID: "bot"}
+	guild := &discordgo.Guild{ID: "g1", VoiceStates: []*discordgo.VoiceState{
+		{GuildID: "g1", ChannelID: "c1", UserID: "with"},
+		{GuildID: "g1", ChannelID: "c2", UserID: "elsewhere"},
+	}}
+	if err := session.State.GuildAdd(guild); err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{session: session, guilds: map[string]*guildState{}}
+	asked := func(user string) *discordgo.InteractionCreate {
+		return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+			GuildID: "g1", Member: &discordgo.Member{User: &discordgo.User{ID: user}},
+		}}
+	}
+
+	// Out of every channel: anybody may start it, anywhere.
+	if err := b.mayControl(asked("elsewhere")); err != nil {
+		t.Errorf("a bot in no channel refused control: %v", err)
+	}
+	if err := b.mayMoveTo(asked("elsewhere"), "c2"); err != nil {
+		t.Errorf("a bot in no channel refused to come: %v", err)
+	}
+
+	b.guild("g1").voiceChannel = "c1"
+	if err := b.mayControl(asked("with")); err != nil {
+		t.Errorf("somebody with the bot was refused: %v", err)
+	}
+	if err := b.mayControl(asked("elsewhere")); err == nil {
+		t.Error("somebody in another channel could skip or pause")
+	}
+	if err := b.mayControl(asked("nowhere")); err == nil {
+		t.Error("somebody in no channel could skip or pause")
+	}
+	if err := b.mayMoveTo(asked("elsewhere"), "c2"); err == nil {
+		t.Error("somebody in another channel pulled the bot away")
+	}
+	if err := b.mayMoveTo(asked("elsewhere"), "c1"); err != nil {
+		t.Errorf("asking for the channel it is already in was refused: %v", err)
+	}
+	if err := b.mayMoveTo(asked("with"), "c2"); err != nil {
+		t.Errorf("somebody with the bot could not move it: %v", err)
+	}
+}
+
+// The room for a channel carries its server's name, so two servers' "General"
+// are two rooms.
+func TestARoomIsNamedForItsServerAndChannel(t *testing.T) {
+	session, err := discordgo.New("Bot test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guild := range []*discordgo.Guild{
+		{ID: "g1", Name: "Home", Channels: []*discordgo.Channel{{ID: "c1", GuildID: "g1", Name: "General"}}},
+		{ID: "g2", Name: "Friends", Channels: []*discordgo.Channel{{ID: "c2", GuildID: "g2", Name: "General"}}},
+	} {
+		if err := session.State.GuildAdd(guild); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := &Bot{session: session}
+	if got := b.roomName("g1", "c1"); got != "Home · General" {
+		t.Errorf("room name = %q", got)
+	}
+	if b.roomName("g1", "c1") == b.roomName("g2", "c2") {
+		t.Error("two servers' General share a room name")
+	}
+}

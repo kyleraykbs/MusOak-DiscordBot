@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,7 +44,7 @@ func TestTheWriteAheadLogIsOwnerOnly(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	// A write opens the WAL, which sqlite creates under our umask.
 	if err := s.PutLink(context.Background(), Link{
-		DiscordID: "d1", Username: "u", Password: "p", Token: "t", LinkedAt: time.Now(),
+		DiscordID: "d1", Username: "u", Token: "t", LinkedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +71,7 @@ func TestLinkRoundTripAndReplace(t *testing.T) {
 	}
 
 	at := time.UnixMilli(1_700_000_000_000)
-	if err := s.PutLink(ctx, Link{DiscordID: "d1", Username: "kyle", Password: "pw", Token: "tok1", LinkedAt: at}); err != nil {
+	if err := s.PutLink(ctx, Link{DiscordID: "d1", Username: "kyle", Token: "tok1", LinkedAt: at}); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := s.LinkOf(ctx, "d1")
@@ -82,15 +83,12 @@ func TestLinkRoundTripAndReplace(t *testing.T) {
 	}
 
 	// A second link replaces the first, not a second row.
-	if err := s.PutLink(ctx, Link{DiscordID: "d1", Username: "kyle", Password: "pw2", Token: "tok2", LinkedAt: at}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetToken(ctx, "d1", "tok3"); err != nil {
+	if err := s.PutLink(ctx, Link{DiscordID: "d1", Username: "kyle", Token: "tok2", LinkedAt: at}); err != nil {
 		t.Fatal(err)
 	}
 	got, _, _ = s.LinkOf(ctx, "d1")
-	if got.Token != "tok3" || got.Password != "pw2" {
-		t.Errorf("after replace+settoken: %+v", got)
+	if got.Token != "tok2" {
+		t.Errorf("after replace: %+v", got)
 	}
 
 	if err := s.Unlink(ctx, "d1"); err != nil {
@@ -286,5 +284,46 @@ func TestRoomMappingRoundTrip(t *testing.T) {
 	}
 	if _, ok, _ := s.RoomFor(ctx, "g1", "c1"); ok {
 		t.Error("mapping survived ForgetRoom")
+	}
+}
+
+// A state file from before links kept only tokens has its passwords wiped on
+// open, and they are not left in the file's free pages.
+func TestOpeningForgetsStoredPasswords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "hunter2-is-not-a-password-to-keep"
+	if _, err := s.db.Exec(`INSERT INTO links (discord_id, username, password, token, linked_at)
+		VALUES ('d1', 'kyle', ?, 'tok', 1)`, secret); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := s.db.QueryRow(`SELECT password FROM links WHERE discord_id = 'd1'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "" {
+		t.Fatalf("password still stored: %q", stored)
+	}
+	if got, ok, _ := s.LinkOf(context.Background(), "d1"); !ok || got.Token != "tok" {
+		t.Fatalf("the link itself was lost: %+v %v", got, ok)
+	}
+	s.Close()
+	for _, file := range []string{path, path + "-wal"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("%s still holds the password", filepath.Base(file))
+		}
 	}
 }

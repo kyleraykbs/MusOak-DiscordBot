@@ -31,6 +31,9 @@ let
     set -eu
     export MUSOAK_DISCORD_TOKEN="$(cat ${cfg.tokenFile})"
     export MUSOAK_DISCORD_PASSWORD="$(cat ${cfg.account.passwordFile})"
+    ${lib.optionalString (cfg.serverPasswordFile != null) ''
+      export MUSOAK_SERVER_PASSWORD="$(cat ${cfg.serverPasswordFile})"
+    ''}
     exec ${cfg.package}/bin/musoak-discord-bot --config ${configFile}
   '';
 in
@@ -51,6 +54,16 @@ in
       description = ''
         File holding the Discord bot token, read by the service user. A clan
         variable's path works here.
+      '';
+    };
+
+    serverPasswordFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/run/secrets/musoak-server-password";
+      description = ''
+        File holding the MusOak server's own password, for a private server
+        (its serverPasswordFile). Read by the service user at start.
       '';
     };
 

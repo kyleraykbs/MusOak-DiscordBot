@@ -35,6 +35,9 @@ type Bot struct {
 
 	mu     sync.Mutex
 	guilds map[string]*guildState
+	// rejoinDone is the servers whose remembered voice channels have been
+	// looked at since the start: once each, when its state is in.
+	rejoinDone map[string]bool
 }
 
 // New builds the bot: session, handlers, accounts. Nothing connects yet.
@@ -61,6 +64,8 @@ func New(cfg *config.Config, store *state.Store, cache *client.Cache, logger *sl
 		ctx:      ctx,
 		cancel:   cancel,
 		guilds:   map[string]*guildState{},
+
+		rejoinDone: map[string]bool{},
 	}
 	b.voice = newVoiceHub(session, logger)
 	session.AddHandler(func(s *discordgo.Session, update *discordgo.VoiceStateUpdate) {
@@ -78,6 +83,9 @@ func New(cfg *config.Config, store *state.Store, cache *client.Cache, logger *sl
 		go b.onInteraction(i)
 	})
 	session.AddHandler(func(s *discordgo.Session, g *discordgo.GuildCreate) {
+		// A server's voice states arrive with it, after the connection is up:
+		// that is when its remembered channels can be looked at.
+		go b.rejoinGuild(g.ID)
 		// Invited while running: with no configured list the commands belong
 		// in every server the bot is in, so they arrive with it.
 		if len(b.cfg.Guilds) > 0 {
@@ -137,14 +145,39 @@ func (b *Bot) Open() error {
 
 	// A restart used to take the music with it. The room is remembered per
 	// voice channel, so a channel that still has listeners gets its bot back
-	// without anybody typing /join.
-	go b.rejoinMappedChannels()
+	// without anybody typing /join. Servers whose state is already in are
+	// looked at now; the rest as they arrive (the GuildCreate handler).
+	for _, guild := range b.session.State.Guilds {
+		go b.rejoinGuild(guild.ID)
+	}
 	return nil
 }
 
-// rejoinMappedChannels puts the bot back into every remembered voice channel
-// that still has somebody in it.
-func (b *Bot) rejoinMappedChannels() {
+// rejoinGuild puts the bot back into the server's remembered voice channels
+// that still have somebody in them - once per server per start, and only once
+// the server's state is in. Asking earlier read a server with no voice states
+// yet as one with nobody in it, and the bot stayed out of a channel full of
+// people. A later GuildCreate (a reconnect) does not walk the bot back into a
+// channel it was told to leave.
+func (b *Bot) rejoinGuild(guildID string) {
+	b.mu.Lock()
+	ready := b.appID != ""
+	b.mu.Unlock()
+	if !ready {
+		return // Open looks at every server once the voice side is up
+	}
+	guild, err := b.session.State.Guild(guildID)
+	if err != nil || guild == nil || guild.Unavailable {
+		return // its GuildCreate is still to come
+	}
+	b.mu.Lock()
+	if b.rejoinDone[guildID] {
+		b.mu.Unlock()
+		return
+	}
+	b.rejoinDone[guildID] = true
+	b.mu.Unlock()
+
 	ctx := b.ctx
 	mappings, err := b.store.Rooms(ctx)
 	if err != nil {
@@ -152,6 +185,9 @@ func (b *Bot) rejoinMappedChannels() {
 		return
 	}
 	for _, mapping := range mappings {
+		if mapping.GuildID != guildID {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return

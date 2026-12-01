@@ -28,14 +28,17 @@ type voiceHub struct {
 
 	mu      sync.Mutex
 	manager voice.Manager
-	// dave is dave-go's own session, captured when the connection makes it:
-	// it knows whether the group is mid-change, which is when frames have to
-	// wait rather than go out under an epoch nobody is listening on yet.
-	dave *davesession.Session
+	// daves are dave-go's own sessions, one per guild's connection, captured
+	// when the connection makes it: each knows whether its group is
+	// mid-change, which is when that channel's frames have to wait rather than
+	// go out under an epoch nobody is listening on yet. One shared session was
+	// whichever connection made one last, so a second server's join decided
+	// when the first server's audio held.
+	daves map[string]*davesession.Session
 }
 
 func newVoiceHub(session *discordgo.Session, logger *slog.Logger) *voiceHub {
-	return &voiceHub{session: session, logger: logger}
+	return &voiceHub{session: session, logger: logger, daves: map[string]*davesession.Session{}}
 }
 
 // start builds the manager once the bot's own user id is known — for a bot
@@ -50,29 +53,46 @@ func (h *voiceHub) start(userID string) error {
 	defer h.mu.Unlock()
 	h.manager = voice.NewManager(h.stateUpdate, id,
 		voice.WithLogger(h.logger),
-		voice.WithDaveSessionCreateFunc(davesession.CreateFunc(
-			davesession.WithSessionHook(func(session *davesession.Session) {
-				h.mu.Lock()
-				h.dave = session
-				h.mu.Unlock()
-				h.logger.Debug("voice: dave session ready")
-			}),
-		)),
+		// Each connection gets a DAVE session hook that knows its guild. A
+		// connection's own options are applied after the manager's, so this
+		// one is what the connection uses.
+		voice.WithConnCreateFunc(func(guildID, userID snowflake.ID, update voice.StateUpdateFunc, remove func(), opts ...voice.ConnConfigOpt) voice.Conn {
+			guild := guildID.String()
+			opts = append(opts, voice.WithConnDaveSessionCreateFunc(davesession.CreateFunc(
+				davesession.WithSessionHook(func(session *davesession.Session) {
+					h.mu.Lock()
+					h.daves[guild] = session
+					h.mu.Unlock()
+					h.logger.Debug("voice: dave session ready", "guild", guild)
+				}),
+			)))
+			return voice.NewConn(guildID, userID, update, remove, opts...)
+		}),
 	)
 	return nil
 }
 
-// shouldHoldFrames is what the sink asks before handing a frame over: true
-// while the DAVE group is changing, so the frame waits in the buffer instead
-// of being sent under an epoch the listeners have left.
-func (h *voiceHub) shouldHoldFrames() bool {
-	h.mu.Lock()
-	session := h.dave
-	h.mu.Unlock()
-	if session == nil {
-		return false
+// holdFrames is what a guild's sink asks before handing a frame over: true
+// while that channel's DAVE group is changing, so the frame waits in the
+// buffer instead of being sent under an epoch the listeners have left.
+func (h *voiceHub) holdFrames(guildID string) func() bool {
+	return func() bool {
+		h.mu.Lock()
+		session := h.daves[guildID]
+		h.mu.Unlock()
+		if session == nil {
+			return false
+		}
+		return session.ShouldHoldFrames()
 	}
-	return session.ShouldHoldFrames()
+}
+
+// forgetDave drops a guild's DAVE session with its connection, so nothing
+// asks a session that belongs to a hung-up call.
+func (h *voiceHub) forgetDave(guildID string) {
+	h.mu.Lock()
+	delete(h.daves, guildID)
+	h.mu.Unlock()
 }
 
 // stateUpdate is what a voice connection asks for: send this voice state to
@@ -153,21 +173,28 @@ func (h *voiceHub) open(ctx context.Context, guildID, channelID string) (voice.C
 // bot out of the channel — and what the frames were being handed to is then a
 // closed socket.
 func (h *voiceHub) reconnect(ctx context.Context, guildID, channelID string) (voice.Conn, error) {
+	h.drop(ctx, guildID)
+	return h.open(ctx, guildID, channelID)
+}
+
+// drop hangs up the guild's connection and removes it from the manager, so the
+// next open builds a new one from scratch.
+func (h *voiceHub) drop(ctx context.Context, guildID string) {
 	h.mu.Lock()
 	manager := h.manager
 	h.mu.Unlock()
 	if manager == nil {
-		return nil, fmt.Errorf("voice: not connected to Discord yet")
+		return
 	}
 	guild, err := snowflake.Parse(guildID)
 	if err != nil {
-		return nil, fmt.Errorf("voice: guild %q: %w", guildID, err)
+		return
 	}
 	if conn := manager.GetConn(guild); conn != nil {
 		conn.Close(ctx)
 		manager.RemoveConn(guild)
 	}
-	return h.open(ctx, guildID, channelID)
+	h.forgetDave(guildID)
 }
 
 // closeAll hangs up every voice connection: the process is going away, and a
@@ -199,6 +226,7 @@ func (h *voiceHub) close(ctx context.Context, guildID string) {
 	if conn := manager.GetConn(guild); conn != nil {
 		conn.Close(ctx)
 	}
+	h.forgetDave(guildID)
 }
 
 // voiceStateEvent maps discordgo's event onto disgo's.

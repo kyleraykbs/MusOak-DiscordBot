@@ -18,11 +18,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Link is a Discord user's musoak account.
+// Link is a Discord user's musoak account: the session /link signed in, and
+// never the password it was signed in with. A session lasts while it is used;
+// when the server ends it (a password change, a sign-out) the person links
+// again.
 type Link struct {
 	DiscordID string
 	Username  string
-	Password  string
 	Token     string
 	LinkedAt  time.Time
 }
@@ -111,7 +113,35 @@ CREATE TABLE IF NOT EXISTS rooms (
 		db.Close()
 		return nil, fmt.Errorf("state file mode: %w", err)
 	}
+	if err := forgetPasswords(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// forgetPasswords blanks the passwords /link used to keep (the column stays,
+// always empty, so an older bot can still open the file), and when there were
+// any, rewrites the file so they are not left behind in its free pages or the
+// write-ahead log.
+func forgetPasswords(db *sql.DB) error {
+	res, err := db.Exec(`UPDATE links SET password = '' WHERE password != ''`)
+	if err != nil {
+		return fmt.Errorf("forget stored passwords: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if _, err := db.Exec(`PRAGMA secure_delete = ON`); err != nil {
+		return fmt.Errorf("forget stored passwords: %w", err)
+	}
+	if _, err := db.Exec(`VACUUM`); err != nil {
+		return fmt.Errorf("forget stored passwords: vacuum: %w", err)
+	}
+	if _, err := db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return fmt.Errorf("forget stored passwords: checkpoint: %w", err)
+	}
+	return nil
 }
 
 // Close releases the database.
@@ -124,8 +154,8 @@ func (s *Store) LinkOf(ctx context.Context, discordID string) (Link, bool, error
 	var l Link
 	var at int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT discord_id, username, password, token, linked_at FROM links WHERE discord_id = ?`,
-		discordID).Scan(&l.DiscordID, &l.Username, &l.Password, &l.Token, &at)
+		`SELECT discord_id, username, token, linked_at FROM links WHERE discord_id = ?`,
+		discordID).Scan(&l.DiscordID, &l.Username, &l.Token, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Link{}, false, nil
 	}
@@ -140,17 +170,11 @@ func (s *Store) LinkOf(ctx context.Context, discordID string) (Link, bool, error
 func (s *Store) PutLink(ctx context.Context, l Link) error {
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO links (discord_id, username, password, token, linked_at)
-VALUES (?, ?, ?, ?, ?)
+VALUES (?, ?, '', ?, ?)
 ON CONFLICT(discord_id) DO UPDATE SET
-	username = excluded.username, password = excluded.password,
+	username = excluded.username, password = '',
 	token = excluded.token, linked_at = excluded.linked_at`,
-		l.DiscordID, l.Username, l.Password, l.Token, l.LinkedAt.UnixMilli())
-	return err
-}
-
-// SetToken refreshes the stored session token after a re-login.
-func (s *Store) SetToken(ctx context.Context, discordID, token string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE links SET token = ? WHERE discord_id = ?`, token, discordID)
+		l.DiscordID, l.Username, l.Token, l.LinkedAt.UnixMilli())
 	return err
 }
 

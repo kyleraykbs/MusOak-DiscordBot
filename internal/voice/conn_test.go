@@ -274,6 +274,36 @@ func TestASenderThatNeverTakesAudioGivesUp(t *testing.T) {
 	t.Fatal("a connection that never pulls kept accepting frames")
 }
 
+// Giving up is said, once, so the bot can rebuild the join instead of sitting
+// silent in the channel; closing the sender on purpose is not giving up.
+func TestASenderSaysWhenItGivesUp(t *testing.T) {
+	conn := &fakeConn{}
+	sender := NewConnSender(conn, 8, nil, nil, nil)
+	told := make(chan struct{}, 4)
+	sender.OnGiveUp(func() { told <- struct{}{} })
+	sender.tune(20*time.Millisecond, 2)
+	for i := range 8 {
+		_ = sender.Send([]byte{byte(i)})
+	}
+	select {
+	case <-told:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the sender gave up without saying so")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(told) != 0 {
+		t.Fatal("giving up was said more than once")
+	}
+
+	closed := NewConnSender(&fakeConn{}, 4, nil, nil, nil)
+	closed.OnGiveUp(func() { told <- struct{}{} })
+	closed.Close()
+	time.Sleep(50 * time.Millisecond)
+	if len(told) != 0 {
+		t.Fatal("closing a sender was reported as giving up")
+	}
+}
+
 func TestConnSenderClosesCleanly(t *testing.T) {
 	conn := &fakeConn{}
 	sender := NewConnSender(conn, 4, nil, nil, nil)

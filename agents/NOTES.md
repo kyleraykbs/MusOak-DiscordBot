@@ -14,17 +14,13 @@ transfer — before a note sounds. Read it, in order:
    and calls `warm` (a whole-file `cache.Fetch` → `StartDownloadAndWait`) when
    it is not there. The bot never fetches anything itself, so there is no
    stream leg for it to use and nothing in this repo to point at a URL.
-2. Against the SDK the bot is pinned to (`go.mod`: `a23fe10`, 2026-10-14), the
-   streaming API is not usable even if a stream leg existed:
-   `Client.MediaURL(variantID string)` takes no start offset — the `?start=`
-   form and `MediaStreamInfo`/`StreamInfo` are uncommitted work in
-   `~/projects/musoak` (`pkg/client/client.go`, `pkg/client/media.go`) as of
-   this note. A stream without the offset restarts a song the room is a minute
-   into, which is worse than catching up mid-song later.
+2. (Updated 2026-12-01.) The SDK now has the offset: `Client.MediaURL(variantID,
+   startMs)`. What is missing is only point 1. A stream leg that hands ffmpeg a
+   URL must also hand it the server password on a private server
+   (`-headers "X-MusOak-Password: ..."`), since ffmpeg makes the request, not
+   `pkg/client`.
 
-So closing this is two changes, neither in this repo's boundary: the SDK's
-streaming API lands (commit it, then move the bot's pseudo-version), and then
-either
+So closing this is one change, outside this repo's boundary:
 
 - the SDK's `Participant` learns to hand the sink a URL for a variant the cache
   does not hold (one convention, the CLI's, and the drift correction stays in
