@@ -132,6 +132,12 @@ func (h *voiceHub) open(ctx context.Context, guildID, channelID string) (voice.C
 		return conn, nil // already there
 	}
 	if err := conn.Open(ctx, channel, false, false); err != nil {
+		// A join that failed or timed out leaves a connection that never
+		// finished its handshake but already names the channel; kept, the next
+		// open would take it for "already there". It is hung up and dropped,
+		// so the next try starts clean.
+		conn.Close(context.WithoutCancel(ctx))
+		manager.RemoveConn(guild)
 		return nil, fmt.Errorf("joining the voice channel: %w", err)
 	}
 	return conn, nil

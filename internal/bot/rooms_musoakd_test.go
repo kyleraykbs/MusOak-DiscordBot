@@ -165,3 +165,50 @@ func TestAGoneRoomOpensAFreshOneAndKeepsTheQueue(t *testing.T) {
 		t.Errorf("the carried song is attributed to %q, want discord-1", owners[queued[0].ID])
 	}
 }
+
+// The bot leaving its voice channel does not end the room. Its placeholder
+// made the room, so it is the room's host, and the host leaving ends a room for
+// everybody - web listeners included. It goes away instead, and what Discord
+// users queued keeps its turns.
+func TestTheBotLeavingItsChannelLeavesTheRoomStanding(t *testing.T) {
+	base := musoakdtest.StartServer(t)
+	ctx := context.Background()
+	ph := musoakdtest.Register(t, base, testPlaceholderUser)
+	song := musoakdtest.Import(t, ph, "Alpha Song.wav", 1.2)
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	b := testBot(t, base, store)
+	const guild, channel = "1341810581988048929", "1514564335521894494"
+
+	roomID, err := b.ensureRoom(ctx, guild, channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := ph.JoinRoom(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := room.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Mode != "remote" {
+		t.Fatalf("the bot's room is %q, want one for everybody on their own device", snap.Mode)
+	}
+	if _, err := b.queueTracks(ctx, "discord-1", roomID, []string{song}); err != nil {
+		t.Fatal(err)
+	}
+
+	b.leaveVoice(ctx, guild)
+
+	after, err := room.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("the room is gone after the bot left its channel: %v", err)
+	}
+	if len(after.Queues[room.MemberID]) == 0 && after.Current == nil {
+		t.Fatalf("the Discord user's song went with the bot: %+v", after)
+	}
+}

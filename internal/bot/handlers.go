@@ -117,7 +117,12 @@ func (b *Bot) deferReply(i *discordgo.InteractionCreate, ephemeral bool) error {
 }
 
 func (b *Bot) editReply(i *discordgo.InteractionCreate, content string) error {
-	_, err := b.session.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &content})
+	// Replies quote song titles and people's names, which are anybody's to
+	// write: a title saying "@everyone" must not ping the server.
+	_, err := b.session.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Content:         &content,
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
+	})
 	return err
 }
 
@@ -606,7 +611,7 @@ func (b *Bot) cmdVote(ctx context.Context, i *discordgo.InteractionCreate, data 
 		if err != nil {
 			return err
 		}
-		_, err = room.Vote(ctx, score)
+		_, err = room.Vote(ctx, float64(score))
 		return err
 	})
 	if err != nil {

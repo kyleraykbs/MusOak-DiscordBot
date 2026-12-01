@@ -39,14 +39,15 @@
     "musoak": {
       "inputs": {
         "flake-parts": "flake-parts_2",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "nixpkgs-ytdlp": "nixpkgs-ytdlp"
       },
       "locked": {
-        "lastModified": 1791852334,
-        "narHash": "sha256-rEa+aHWrLW81qDYMcEwO55V/Mbzz1pQbuCUS1Jq7cOQ=",
+        "lastModified": 1796126353,
+        "narHash": "sha256-XSa5y90Vca48DEPJU0lAtWg/GQb09Cwys5u98aW3zKY=",
         "owner": "kyleraykbs",
         "repo": "MusOak",
-        "rev": "7b3c2d2dee0aecd9a5975489dafc033adbcd39bc",
+        "rev": "c3edf7d0d6324dd5763a80cec1ae79b5c655400d",
         "type": "github"
       },
       "original": {
@@ -98,6 +99,22 @@
       "original": {
         "owner": "nix-community",
         "repo": "nixpkgs.lib",
+        "type": "github"
+      }
+    },
+    "nixpkgs-ytdlp": {
+      "locked": {
+        "lastModified": 1795911899,
+        "narHash": "sha256-OKvZpNQnLc24N/vuklyiHDYmFT4ZQRb5b3Rovh1/Hkg=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
         "type": "github"
       }
     },

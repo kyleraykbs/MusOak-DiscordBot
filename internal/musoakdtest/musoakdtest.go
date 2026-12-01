@@ -53,7 +53,11 @@ func StartServer(t *testing.T) string {
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	config := fmt.Sprintf("{\"listen\":%q,\"storageDir\":%q}\n", addr, filepath.Join(dir, "storage"))
+	// The server imports files only from folders its config names. The songs
+	// a test writes (WriteWAV) land in the test's own temporary folders, which
+	// all sit under one parent: that is the folder named.
+	config := fmt.Sprintf("{\"listen\":%q,\"storageDir\":%q,\"media\":{\"importDirs\":[%q]}}\n",
+		addr, filepath.Join(dir, "storage"), filepath.Dir(dir))
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

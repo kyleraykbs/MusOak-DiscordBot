@@ -142,10 +142,18 @@ func (b *Bot) ensureRoom(ctx context.Context, guildID, channelID string) (string
 		return existing, nil
 	}
 
+	// Everybody in a voice channel hears the bot on their own device, so the
+	// room is one for people each on their own: nobody is muted for being
+	// "with the speaker", and a web listener is not asked where they are.
 	var created *client.RoomClient
 	err = b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
 		var err error
-		created, err = c.CreateRoom(ctx, name, "everyone")
+		created, err = c.CreateRoomWith(ctx, client.RoomOptions{
+			Name: name, Controls: "everyone", Mode: client.ModeRemote,
+		})
+		if err == nil {
+			holdPlace(ctx, created)
+		}
 		return err
 	})
 	if err != nil {
@@ -231,10 +239,16 @@ func (b *Bot) joinRoomAsPlaceholder(ctx context.Context, guildID, channelID, roo
 	err := b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
 		var err error
 		room, err = c.JoinRoom(ctx, roomID)
+		if err == nil {
+			holdPlace(ctx, room)
+		}
 		return err
 	})
 	if err == nil {
-		b.restoreDiscordQueue(ctx, room)
+		// The room is still there, and so is the placeholder's queue in it:
+		// songs keep their turns while the bot is away, and the server never
+		// takes a member out for a lost connection. What is gone has played.
+		b.pruneDiscordQueue(ctx, room)
 		return room, nil
 	}
 	if !client.IsNotFound(err) {
@@ -467,13 +481,7 @@ func (b *Bot) startParticipant(ctx context.Context, g *guildState, guildID, chan
 				if err := b.store.ForgetRoom(b.ctx, guildID, channelID); err != nil {
 					b.logger.Warn("bot: forgetting a closed room", "error", err)
 				}
-				go func() {
-					<-run.done
-					if _, err := b.startGuild(b.ctx, guildID, channelID); err != nil {
-						b.logger.Warn("bot: could not reopen the room",
-							"channel", channelID, "error", err)
-					}
-				}()
+				go b.reopenAfterClose(g, run, guildID, channelID)
 				return
 			}
 			// A dropped socket is not a closed room: the room is still there
@@ -504,26 +512,40 @@ func (b *Bot) startParticipant(ctx context.Context, g *guildState, guildID, chan
 				// since replacing it is how a fresh room gets a fresh player.
 				b.logger.Info("bot: the room closed; opening a fresh one for this channel",
 					"room", roomID, "channel", channelID)
-				go func() {
-					<-run.done
-					if _, err := b.startGuild(b.ctx, guildID, channelID); err != nil {
-						b.logger.Warn("bot: could not reopen the room",
-							"channel", channelID, "error", err)
-					}
-				}()
+				go b.reopenAfterClose(g, run, guildID, channelID)
 				return
 			}
 			if rejoinErr != nil {
 				b.logger.Warn("bot: could not re-join the room", "room", roomID, "error", rejoinErr)
 			} else {
-				// The member may have been taken out while the socket was away
-				// (a longer outage, a restart, a grace that passed): whatever
-				// the room lost of this bot's queue is put back.
-				b.restoreQueued(ctx, roomID)
+				// The room kept the placeholder and its songs while the socket
+				// was away; the ones that played meanwhile are forgotten.
+				b.pruneDiscordQueueIn(ctx, roomID)
 			}
 		}
 	}()
 	return nil
+}
+
+// reopenAfterClose opens a fresh room for the channel once the follower of the
+// closed one has finished - but only while that follower is still the guild's
+// current one. A /leave, or a join that replaced it, means nobody wants this
+// room back, and reopening then is the bot walking back into a channel it
+// was told to leave.
+func (b *Bot) reopenAfterClose(g *guildState, run *participantRun, guildID, channelID string) {
+	<-run.done
+	if b.ctx.Err() != nil {
+		return
+	}
+	g.mu.Lock()
+	current := g.run
+	g.mu.Unlock()
+	if current != run {
+		return
+	}
+	if _, err := b.startGuild(b.ctx, guildID, channelID); err != nil {
+		b.logger.Warn("bot: could not reopen the room", "channel", channelID, "error", err)
+	}
 }
 
 // missingQueued is the rows the room no longer holds, in the order they were
@@ -539,66 +561,56 @@ func missingQueued(rows []state.Queued, live map[string]string) []state.Queued {
 	return missing
 }
 
-// restoreQueued puts back the items this bot queued in a room that are no
-// longer there.
-//
-// A member who leaves a room takes their queue with them, and the placeholder
-// account holds every unlinked user's songs - so a leave costs those users
-// their queue. The bot knows what it queued and under whose name, so what the
-// room has lost is queued again, in the order it was asked for.
-func (b *Bot) restoreQueued(ctx context.Context, roomID string) {
-	rows, err := b.store.QueuedForRoom(ctx, roomID)
+// pruneDiscordQueue forgets the songs this bot queued in a room that the room
+// no longer holds: they played, or somebody removed them. Nothing is queued
+// again - a room the bot comes back to has kept everything that had not
+// played, and putting back what is missing would play those songs twice.
+func (b *Bot) pruneDiscordQueue(ctx context.Context, room *client.RoomClient) {
+	rows, err := b.store.QueuedForRoom(ctx, room.RoomID)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	snapshot, err := room.Snapshot(ctx)
 	if err != nil {
-		b.logger.Warn("bot: could not read the room's queued items", "room", roomID, "error", err)
 		return
 	}
-	if len(rows) == 0 {
+	held := map[string]string{}
+	for _, items := range snapshot.Queues {
+		for _, item := range items {
+			held[item.ID] = ""
+		}
+	}
+	if snapshot.Current != nil {
+		held[snapshot.Current.Item.ID] = ""
+	}
+	gone := missingQueued(rows, held)
+	if len(gone) == 0 {
 		return
 	}
-	live, err := b.store.QueuedInRoom(ctx, roomID)
-	if err != nil {
-		b.logger.Warn("bot: could not read the room's live items", "room", roomID, "error", err)
-		return
+	if err := b.store.ForgetQueued(ctx, room.RoomID, itemIDs(gone)...); err != nil {
+		b.logger.Warn("bot: forgetting songs the room no longer holds", "room", room.RoomID, "error", err)
 	}
-	missing := missingQueued(rows, live)
-	if len(missing) == 0 {
-		return
-	}
-	err = b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
+}
+
+// pruneDiscordQueueIn is pruneDiscordQueue for a room the bot is not holding a
+// handle to.
+func (b *Bot) pruneDiscordQueueIn(ctx context.Context, roomID string) {
+	_ = b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
 		room, err := c.JoinRoom(ctx, roomID)
 		if err != nil {
 			return err
 		}
-		added := 0
-		for _, row := range missing {
-			queued, err := room.Queue(ctx, row.TrackID)
-			if err != nil {
-				return err
-			}
-			// The item the room just took is the last one in this member's
-			// queue: that is the id the attribution is kept under, so a song
-			// starting later is still credited to whoever asked for it.
-			items := queued.Queues[room.MemberID]
-			if len(items) == 0 {
-				continue
-			}
-			itemID := items[len(items)-1].ID
-			if err := b.store.RememberQueued(ctx, state.Queued{
-				RoomID: roomID, ItemID: itemID, DiscordID: row.DiscordID, TrackID: row.TrackID,
-			}); err != nil {
-				b.logger.Warn("bot: could not remember a restored item",
-					"room", roomID, "item", itemID, "error", err)
-			}
-			added++
-		}
-		b.logger.Info("bot: put back the items the room had lost",
-			"room", roomID, "items", added, "missing", len(missing))
+		b.pruneDiscordQueue(ctx, room)
 		return nil
 	})
-	if err != nil {
-		b.logger.Warn("bot: could not put back the room's queued items",
-			"room", roomID, "error", err)
-	}
+}
+
+// holdPlace tells the room the placeholder's songs stay through any absence:
+// it holds every Discord user's queue, and a remote room would otherwise drop
+// them after a few minutes of the bot being away.
+func holdPlace(ctx context.Context, room *client.RoomClient) {
+	keep := "always"
+	_, _ = room.UpdateMember(ctx, client.MemberSettings{Keep: &keep})
 }
 
 // channelBitrateKbps is what a voice channel allows, in kbps: Discord caps the
@@ -697,32 +709,17 @@ const emptyChannelGrace = 10 * time.Second
 // and its queue with it: /join comes back to the same room.
 func (b *Bot) leaveVoice(ctx context.Context, guildID string) {
 	g := b.guild(guildID)
-	g.mu.Lock()
-	roomID := ""
-	if g.run != nil {
-		roomID = g.run.roomID
-	}
-	g.mu.Unlock()
-
 	b.stopParticipant(g)
 	g.mu.Lock()
 	g.voiceChannel = ""
 	g.mu.Unlock()
 	b.voice.close(ctx, guildID)
 
-	if roomID == "" {
-		return
-	}
-	err := b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
-		room, err := c.JoinRoom(ctx, roomID)
-		if err != nil {
-			return err
-		}
-		return room.Leave(ctx)
-	})
-	if err != nil && !client.IsNotFound(err) {
-		b.logger.Warn("bot: could not leave the room", "room", roomID, "error", err)
-	}
+	// The placeholder does not leave the room. It made the room, so it is its
+	// host, and the host leaving ends a room for everybody in it - web
+	// listeners included. Closing its connection is enough: the server shows
+	// it away, the songs queued through Discord keep their turns, and the room
+	// plays on for whoever is listening until its songs run out.
 }
 
 // stopAll ends every participant; the process is going away.

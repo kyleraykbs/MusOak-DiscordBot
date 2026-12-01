@@ -7,7 +7,7 @@ require (
 	github.com/disgoorg/disgo v0.19.6
 	github.com/disgoorg/godave v0.2.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
-	github.com/kyleraykbs/MusOak v0.0.0-20261014050213-a23fe10bf560
+	github.com/kyleraykbs/MusOak v0.0.0-20261201115913-c3edf7d0d632
 	github.com/thomas-vilte/dave-go v0.5.1
 	modernc.org/sqlite v1.60.0
 )

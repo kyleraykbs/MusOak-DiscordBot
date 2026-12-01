@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,7 +74,11 @@ func testBot(t *testing.T, serverURL string, store *state.Store) *Bot {
 type blockingConn struct {
 	voice.Conn
 	opened chan struct{}
+	closes atomic.Int32
 }
+
+// Close is a hang-up: a join that never finished is closed, not kept.
+func (c *blockingConn) Close(context.Context) { c.closes.Add(1) }
 
 func (c *blockingConn) ChannelID() *snowflake.ID { return nil }
 func (c *blockingConn) Open(ctx context.Context, channelID snowflake.ID, selfMute, selfDeaf bool) error {
@@ -208,6 +213,11 @@ func TestAJoinThatNeverAnswersIsGivenUp(t *testing.T) {
 	case <-conn.opened:
 	default:
 		t.Error("the join never reached the voice handshake")
+	}
+	// A connection left half-open names the channel and would be taken for
+	// "already there" by the next try.
+	if conn.closes.Load() == 0 {
+		t.Error("the connection that never finished its handshake was kept")
 	}
 }
 

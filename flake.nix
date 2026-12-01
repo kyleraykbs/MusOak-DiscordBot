@@ -33,7 +33,7 @@
             pname = "musoak-discord-bot";
             version = "0.1.0";
             src = ./.;
-            vendorHash = "sha256-JU0QVNYzQeypU5mDw9OcugL9JmrlMXWvlMxk4JyxbcM=";
+            vendorHash = "sha256-LWpY7RQD0Z4vB18wI4n+LqCNdDbI7eUBtDSMvlgkGXw=";
             # Pure Go: no cgo means no C toolchain, and the Discord gateway
             # behaves the same on every platform.
             env.CGO_ENABLED = 0;

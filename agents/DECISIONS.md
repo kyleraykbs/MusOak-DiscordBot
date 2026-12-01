@@ -1,5 +1,34 @@
 # DECISIONS
 
+## 2026-12-01 The placeholder never leaves a room; the bot's rooms are remote
+- Decision: the bot no longer calls Leave as the placeholder when it leaves a
+  voice channel (`leaveVoice`): it closes its connection and the server shows
+  it away. Rooms it creates are `mode: remote` (`CreateRoomWith`), and the
+  placeholder sets `keep: always` on every create and join (`holdPlace`), so the
+  songs it holds for Discord users keep their turns through any absence.
+  Rejoining a room that still exists only forgets queued rows the room no
+  longer holds (`pruneDiscordQueue`); re-queueing (`restoreDiscordQueue`) is
+  kept for carrying rows into a fresh room after one closed. The dead
+  `restoreQueued` (it compared the store with itself) is gone. A room-closed
+  reopen happens only while that follower is still the guild's current one
+  (`reopenAfterClose`), so a /leave racing a close does not walk the bot back
+  in. A voice join that fails is hung up and dropped from the manager. Replies
+  carry no mentions. The MusOak dependency and the dev shell's musoakd follow
+  MusOak main; the test harness lets its server import from the test's temp
+  folders (`media.importDirs`).
+- Why: MusOak (2026-12-01) made a host's Leave end the room for everybody and
+  stopped removing members who lose their connection; the placeholder made
+  every room, so the bot's /leave and its empty-channel leave were ending rooms
+  web listeners were in. Kyle asked for the bot's rooms to be "everyone on
+  their own device" and for an audit; these are its confirmed bugs.
+- Open (needs Kyle): who may control the bot (any guild member can skip, pause,
+  seek, leave, or move it to another channel, and the placeholder's host rights
+  bypass the room's controls); rooms are adopted by channel name, so two guilds
+  with a "General" would share one; one DAVE session is shared across guilds;
+  a sender that gives up leaves the bot silent in the channel; a restart can
+  skip channels whose voice states have not arrived yet; /link keeps the MusOak
+  password to sign in again.
+
 ## 2026-10-14 Audio consistency stays in Go; no Python rewrite
 - Decision: the audio-inconsistency work targets the existing Go pipeline
   (`internal/voice`, `internal/bot/voice.go`); a Python rewrite is rejected.
