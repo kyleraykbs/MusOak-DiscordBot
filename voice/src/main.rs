@@ -42,6 +42,8 @@ async fn main() {
             EnvFilter::try_from_env("MUSOAK_VOICE_LOG").unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
+    // TLS for the voice gateway: ring, the one provider built in.
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     // Every connection's events go out through one writer, a line each.
     let (lines, mut outbox) = mpsc::unbounded_channel::<String>();
@@ -80,7 +82,15 @@ async fn main() {
                         let _ = lines.send(ipc::event_line(guild, id, &event));
                     }
                 });
-                tokio::spawn(connection::run(guild, params, receiver, events));
+                // A connection that panics still ends with Closed, or the bot
+                // would wait out its join for nothing.
+                let closed = events.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = tokio::spawn(connection::run(guild, params, receiver, events)).await {
+                        error!(guild, %error, "voice: the connection crashed");
+                        let _ = closed.send(Event::Closed { code: None, reason: format!("the voice connection crashed: {error}") });
+                    }
+                });
             }
             Command::Audio(frame) => forward(&mut running, guild, Request::Audio(frame)),
             Command::Speaking(flags) => forward(&mut running, guild, Request::Speaking(flags)),
