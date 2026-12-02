@@ -1,5 +1,15 @@
 # DECISIONS
 
+## 2026-12-02 Back to dave-go's own DAVE recovery; its handshake always logged
+- Decision: no `WithRecoveryTimeout` (dave-go's 15s default again) and no
+  rebuild on a degraded DAVE session (`daveBroken` gone; `ConnSender.WatchHealth`
+  is left unused). dave-go logs through its own debug-level logger, minus its
+  per-frame line.
+- Why: from 2026-12-02 05:12 every join had its second commit go unconfirmed;
+  5s recoveries never got the epoch back and the 12s rebuild then left and
+  rejoined the channel over and over. Kyle wants the DAVE leg moved to Rust
+  (davey); until then the handshake log is the evidence.
+
 ## 2026-12-01 A call with broken DAVE is rebuilt; commits wait 5s, not 15s
 - Decision: the ConnSender watchdog asks `voiceHub.daveBroken` each tick, and
   rebuilds the connection when the guild's DAVE session has been degraded

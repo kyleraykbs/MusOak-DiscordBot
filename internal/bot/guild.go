@@ -420,8 +420,6 @@ func (b *Bot) startParticipant(ctx context.Context, g *guildState, guildID, chan
 		return b.voice.reconnect(ctx, guildID, channelID)
 	}
 	sender := voice.NewConnSender(conn, bufferFrames, b.logger, b.voice.holdFrames(guildID), reconnect)
-	// A call whose encryption broke takes the audio and plays none of it.
-	sender.WatchHealth(b.voice.daveBroken(guildID))
 	sink := voice.NewSink("ffmpeg", sender, b.logger)
 	bitrate := b.cfg.AudioBitrateKbps
 	if bitrate <= 0 {

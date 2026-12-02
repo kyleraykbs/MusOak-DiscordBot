@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
@@ -62,10 +62,9 @@ func (h *voiceHub) start(userID string) error {
 		voice.WithConnCreateFunc(func(guildID, userID snowflake.ID, update voice.StateUpdateFunc, remove func(), opts ...voice.ConnConfigOpt) voice.Conn {
 			guild := guildID.String()
 			opts = append(opts, voice.WithConnDaveSessionCreateFunc(davesession.CreateFunc(
-				// A commit Discord never confirms used to cost 15 seconds of
-				// silence before the session's recovery started; it normally
-				// confirms in well under a second.
-				davesession.WithRecoveryTimeout(daveRecoveryTimeout),
+				// The handshake at debug, always: when Discord stops confirming
+				// the bot's commits, this is the only record of what it sent.
+				davesession.WithLogger(daveLogger()),
 				davesession.WithSessionHook(func(session *davesession.Session) {
 					h.mu.Lock()
 					h.daves[guild] = session
@@ -97,32 +96,29 @@ func (h *voiceHub) holdFrames(guildID string) func() bool {
 	}
 }
 
-// daveRecoveryTimeout is how long a DAVE commit or recovery waits on Discord
-// before the session tries again.
-const daveRecoveryTimeout = 5 * time.Second
+// daveLogger logs dave-go's handshake at debug level whatever the bot's own
+// level, leaving out the line it writes for every frame sent.
+func daveLogger() *slog.Logger {
+	handler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})
+	return slog.New(quietFrames{handler}).With("component", "dave")
+}
 
-// daveBrokenAfter is how long a channel's DAVE session may be without a working
-// epoch before the connection is rebuilt: time for its own recovery to try
-// twice. The frames it sends meanwhile are encrypted under keys the listeners
-// do not have - the bot is in the call, sending, and silent.
-const daveBrokenAfter = 12 * time.Second
+// quietFrames drops dave-go's per-frame debug line (50 a second).
+type quietFrames struct{ slog.Handler }
 
-// daveBroken is what a guild's sender asks to find a call whose audio nobody
-// can hear: a DAVE session that lost its epoch and did not get it back. Its
-// own recovery gives up after a few tries and says "a full voice reconnect is
-// required"; this is that reconnect's trigger.
-func (h *voiceHub) daveBroken(guildID string) func() bool {
-	return func() bool {
-		h.mu.Lock()
-		session := h.daves[guildID]
-		h.mu.Unlock()
-		if session == nil {
-			return false
-		}
-		state := session.State()
-		return state.ProtocolVersion != 0 && !state.DegradedSince.IsZero() &&
-			time.Since(state.DegradedSince) > daveBrokenAfter
+func (q quietFrames) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level < slog.LevelInfo && record.Message == "frame encrypted" {
+		return nil
 	}
+	return q.Handler.Handle(ctx, record)
+}
+
+func (q quietFrames) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return quietFrames{q.Handler.WithAttrs(attrs)}
+}
+
+func (q quietFrames) WithGroup(name string) slog.Handler {
+	return quietFrames{q.Handler.WithGroup(name)}
 }
 
 // forgetDave drops a guild's DAVE session with its connection, so nothing
