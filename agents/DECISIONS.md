@@ -1,5 +1,26 @@
 # DECISIONS
 
+## 2026-12-02 The voice leg runs in Rust (musoak-voice, with davey)
+- Decision: each guild's voice connection is a `voice.RustConn` (disgo's
+  `voice.Conn` interface, made by the manager's conn create func) backed by
+  `musoak-voice` (`voice/`, Rust): the voice gateway, UDP, the rtpsize AEAD
+  and DAVE with `davey`. One process for the bot, spoken to over stdin
+  (framed connect/audio/speaking/disconnect) and stdout (JSON events tagged
+  with the connection's id). Go keeps discordgo, the commands, rooms,
+  ffmpeg, the buffer and the steady 20ms clock; frames go out the moment
+  Rust gets them. The DAVE hold now asks `RustConn.Holding` (Rust reports
+  when frames cannot be encrypted). A call whose DAVE is not ready for 30s
+  with others in it is ended from Rust, and the existing watchdog rebuilds
+  it. dave-go is gone from go.mod. The package wraps `musoak-voice` onto the
+  bot's PATH (`MUSOAK_VOICE_BIN` overrides).
+- Why: dave-go v0.5.1 (its newest release) left every join's second commit
+  unconfirmed on 2026-12-02, and its recovery never got the epoch back.
+  davey is the DAVE implementation discord.js and discord.py use, and
+  kubecord's `kc-voice` (whose handshake this follows) runs it live. Kyle
+  chose the voice leg only, not a whole-bot rewrite.
+- Reversible: yes - the conn create func is the one switch back to disgo's
+  own connection.
+
 ## 2026-12-02 Back to dave-go's own DAVE recovery; its handshake always logged
 - Decision: no `WithRecoveryTimeout` (dave-go's 15s default again) and no
   rebuild on a degraded DAVE session (`daveBroken` gone; `ConnSender.WatchHealth`
