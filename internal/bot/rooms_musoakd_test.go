@@ -245,8 +245,8 @@ func TestTheBotLeavingItsChannelLeavesTheRoomStanding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Mode != "remote" {
-		t.Fatalf("the bot's room is %q, want one for everybody on their own device", snap.Mode)
+	if snap.Mode != "speaker" {
+		t.Fatalf("the bot's room is %q, want a speaker room (the bot is the speaker)", snap.Mode)
 	}
 	if _, err := b.queueTracks(ctx, "discord-1", roomID, []string{song}); err != nil {
 		t.Fatal(err)
