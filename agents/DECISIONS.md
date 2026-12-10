@@ -1,5 +1,13 @@
 # DECISIONS
 
+## 2026-12-09 The bot's rooms are speaker rooms
+- Decision: the rooms the bot creates are `mode: speaker` (`client.ModeSpeaker`),
+  so web listeners start "in the room with the speaker" (muted) and can switch
+  to somewhere else. This replaces `mode: remote` from 2026-12-01.
+- Why: Kyle: "The default should be in the room with the speaker for bot
+  created rooms". The bot is the speaker for everybody in the voice channel;
+  a remote room started web listeners playing it a second time.
+
 ## 2026-12-02 The voice leg runs in Rust (musoak-voice, with davey)
 - Decision: each guild's voice connection is a `voice.RustConn` (disgo's
   `voice.Conn` interface, made by the manager's conn create func) backed by

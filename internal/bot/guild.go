@@ -146,14 +146,15 @@ func (b *Bot) ensureRoom(ctx context.Context, guildID, channelID string) (string
 		return existing, nil
 	}
 
-	// Everybody in a voice channel hears the bot on their own device, so the
-	// room is one for people each on their own: nobody is muted for being
-	// "with the speaker", and a web listener is not asked where they are.
+	// The bot is the speaker: everybody in the voice channel hears it there, so
+	// somebody opening the room on the web starts "in the room with the
+	// speaker", muted, instead of hearing the song twice. They can still say
+	// they are somewhere else and play it on their own device.
 	var created *client.RoomClient
 	err = b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
 		var err error
 		created, err = c.CreateRoomWith(ctx, client.RoomOptions{
-			Name: name, Controls: "everyone", Mode: client.ModeRemote,
+			Name: name, Controls: "everyone", Mode: client.ModeSpeaker,
 		})
 		if err == nil {
 			holdPlace(ctx, created)
@@ -676,9 +677,8 @@ func (b *Bot) pruneDiscordQueueIn(ctx context.Context, roomID string) {
 	})
 }
 
-// holdPlace tells the room the placeholder's songs stay through any absence:
-// it holds every Discord user's queue, and a remote room would otherwise drop
-// them after a few minutes of the bot being away.
+// holdPlace tells the room the placeholder's songs stay through any absence,
+// Leave included: it holds every Discord user's queue.
 func holdPlace(ctx context.Context, room *client.RoomClient) {
 	keep := "always"
 	_, _ = room.UpdateMember(ctx, client.MemberSettings{Keep: &keep})
