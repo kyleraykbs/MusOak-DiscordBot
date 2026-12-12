@@ -75,7 +75,7 @@ func (b *Bot) dispatch(i *discordgo.InteractionCreate, data discordgo.Applicatio
 			return "", err
 		}
 		b.leaveVoice(ctx, i.GuildID)
-		return "Left the voice channel — the room keeps its queue.", nil
+		return "Left the voice channel and ended its room.", nil
 	case "play":
 		return b.cmdPlay(ctx, i, data)
 	case "search":

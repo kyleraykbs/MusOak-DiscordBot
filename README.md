@@ -12,7 +12,7 @@ voice servers.
 |command|what it does|
 |---|---|
 |`/join [channel]`|Join a voice channel (yours by default) and open its room|
-|`/leave`|Leave the voice channel; the room keeps its queue|
+|`/leave`|Leave the voice channel and end its room|
 |`/play <query>`|Search and queue the top hit for you (auto-joins your channel)|
 |`/search <query>`|Show the top hits without queueing|
 |`/playlists`, `/playlist <name>`|List yours, queue one into the room|
@@ -54,7 +54,8 @@ link is a member of the room; the room's mixed queue is what the bot streams.
 Discord allows a bot **one voice channel per server**: `/play` from another
 channel moves the bot there. Rooms are otherwise ordinary musoak rooms — open
 the web UI on the same server and you will see them, queue from search, and
-listen along.
+listen along. A room lasts as long as the bot is in its channel: `/leave`, a
+move, or the channel emptying ends it, and the next `/play` opens a fresh one.
 
 ## Setup
 

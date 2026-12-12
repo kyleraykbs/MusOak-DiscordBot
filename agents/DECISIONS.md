@@ -1,5 +1,17 @@
 # DECISIONS
 
+## 2026-12-11 The bot leaving a channel ends its room
+- Decision: `leaveVoice` (/leave, the channel emptying, the audio giving up)
+  and a move to another channel end the channel's room (`endRoom`): the
+  placeholder joins, which makes it host again as the room's owner, and leaves,
+  which ends a host's room. The mapping and the queued rows go with it. This
+  reverses the 2026-12-01 "placeholder never leaves a room".
+- Why: Kyle: "if the discord bot leaves the vc it should stop the room". A
+  room left standing with Discord users' songs and nobody listening never
+  advances and so never closes; Squiddy Squad sat that way from 01:17 on
+  2026-12-10 until it was noticed.
+- Reversible: yes
+
 ## 2026-12-09 The bot's rooms are speaker rooms
 - Decision: the rooms the bot creates are `mode: speaker` (`client.ModeSpeaker`),
   so web listeners start "in the room with the speaker" (muted) and can switch

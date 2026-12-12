@@ -93,7 +93,15 @@ func (b *Bot) startGuild(ctx context.Context, guildID, channelID string) (string
 
 	// Move the connection first: a participant must never stream into a voice
 	// connection that has changed channels under it.
+	g.mu.Lock()
+	previous := g.voiceChannel
+	g.mu.Unlock()
 	b.stopParticipant(g)
+	// A move is the bot leaving the channel it was in, and that channel's room
+	// ends with it, as it does on /leave.
+	if previous != "" && previous != channelID {
+		b.endRoom(ctx, guildID, previous)
+	}
 	conn, err := b.voice.open(ctx, guildID, channelID)
 	if err != nil {
 		return "", err
@@ -775,22 +783,53 @@ func (b *Bot) watchVoiceState(guildID string) {
 const emptyChannelGrace = 10 * time.Second
 
 // leaveVoice stops the participant, disconnects from the guild's voice and
-// leaves the room as the placeholder, so the listening board does not keep a
-// bot that is not there. The room itself survives while anybody else is in it,
-// and its queue with it: /join comes back to the same room.
+// ends the channel's room. The room was the call's: with the bot gone nobody
+// is hearing it, and a room left standing with songs in it and nobody
+// listening is a room that never moves and never closes (Squiddy Squad sat
+// that way for a day). Whoever was following it on the web is told it ended;
+// /play opens a fresh one.
 func (b *Bot) leaveVoice(ctx context.Context, guildID string) {
 	g := b.guild(guildID)
 	b.stopParticipant(g)
 	g.mu.Lock()
+	channelID := g.voiceChannel
 	g.voiceChannel = ""
 	g.mu.Unlock()
 	b.voice.close(ctx, guildID)
+	if channelID != "" {
+		b.endRoom(ctx, guildID, channelID)
+	}
+}
 
-	// The placeholder does not leave the room. It made the room, so it is its
-	// host, and the host leaving ends a room for everybody in it - web
-	// listeners included. Closing its connection is enough: the server shows
-	// it away, the songs queued through Discord keep their turns, and the room
-	// plays on for whoever is listening until its songs run out.
+// endRoom ends the room a voice channel has, and forgets it. The placeholder
+// made the room, so it is its owner: joining puts it back at the head of the
+// room even if somebody stood in while it was away, and the host leaving is
+// the room ending for everybody in it.
+func (b *Bot) endRoom(ctx context.Context, guildID, channelID string) {
+	roomID, ok, err := b.store.RoomFor(ctx, guildID, channelID)
+	if err != nil || !ok {
+		return
+	}
+	err = b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
+		room, err := c.JoinRoom(ctx, roomID)
+		if err != nil {
+			return err
+		}
+		return room.Leave(ctx)
+	})
+	if err != nil && !client.IsNotFound(err) {
+		b.logger.Warn("bot: could not end the channel's room", "room", roomID, "error", err)
+	} else {
+		b.logger.Info("bot: ended the channel's room", "channel", channelID, "room", roomID)
+	}
+	if rows, err := b.store.QueuedForRoom(ctx, roomID); err == nil && len(rows) > 0 {
+		if err := b.store.ForgetQueued(ctx, roomID, itemIDs(rows)...); err != nil {
+			b.logger.Warn("bot: forgetting an ended room's songs", "room", roomID, "error", err)
+		}
+	}
+	if err := b.store.ForgetRoom(ctx, guildID, channelID); err != nil {
+		b.logger.Warn("bot: forgetting an ended room", "room", roomID, "error", err)
+	}
 }
 
 // stopAll ends every participant; the process is going away.

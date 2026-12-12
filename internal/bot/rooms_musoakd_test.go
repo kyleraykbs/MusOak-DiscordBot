@@ -216,11 +216,10 @@ func TestQueueingIntoAGoneRoomOpensAFreshOne(t *testing.T) {
 	}
 }
 
-// The bot leaving its voice channel does not end the room. Its placeholder
-// made the room, so it is the room's host, and the host leaving ends a room for
-// everybody - web listeners included. It goes away instead, and what Discord
-// users queued keeps its turns.
-func TestTheBotLeavingItsChannelLeavesTheRoomStanding(t *testing.T) {
+// The bot leaving its voice channel ends the channel's room: nobody hears it
+// any more, and a room with songs and nobody listening never closes by itself.
+// The next /play opens a fresh one.
+func TestTheBotLeavingItsChannelEndsTheRoom(t *testing.T) {
 	base := musoakdtest.StartServer(t)
 	ctx := context.Background()
 	ph := musoakdtest.Register(t, base, testPlaceholderUser)
@@ -252,13 +251,19 @@ func TestTheBotLeavingItsChannelLeavesTheRoomStanding(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	g := b.guild(guild)
+	g.mu.Lock()
+	g.voiceChannel = channel
+	g.mu.Unlock()
 	b.leaveVoice(ctx, guild)
 
-	after, err := room.Snapshot(ctx)
-	if err != nil {
-		t.Fatalf("the room is gone after the bot left its channel: %v", err)
+	if _, err := room.Snapshot(ctx); err == nil {
+		t.Fatal("the room is still there after the bot left its channel")
 	}
-	if len(after.Queues[room.MemberID]) == 0 && after.Current == nil {
-		t.Fatalf("the Discord user's song went with the bot: %+v", after)
+	if _, ok, err := store.RoomFor(ctx, guild, channel); err != nil || ok {
+		t.Fatalf("the channel still remembers its room (ok=%v, err=%v)", ok, err)
+	}
+	if rows, err := store.QueuedForRoom(ctx, roomID); err != nil || len(rows) != 0 {
+		t.Fatalf("the ended room's songs are still remembered: %v %v", rows, err)
 	}
 }
