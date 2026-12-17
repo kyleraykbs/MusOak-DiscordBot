@@ -327,3 +327,26 @@ func TestOpeningForgetsStoredPasswords(t *testing.T) {
 		}
 	}
 }
+
+// Where the bot is in voice is one channel per server, kept across a restart
+// and gone once it leaves.
+func TestThePresentChannelIsOnePerServer(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if _, ok, err := store.Present(ctx, "g"); err != nil || ok {
+		t.Fatalf("a server it was never in = %v %v", ok, err)
+	}
+	_ = store.SetPresent(ctx, "g", "c1")
+	_ = store.SetPresent(ctx, "g", "c2") // moved
+	if ch, ok, _ := store.Present(ctx, "g"); !ok || ch != "c2" {
+		t.Fatalf("present = %q %v, want c2", ch, ok)
+	}
+	_ = store.ClearPresent(ctx, "g")
+	if _, ok, _ := store.Present(ctx, "g"); ok {
+		t.Fatal("still present after leaving")
+	}
+}

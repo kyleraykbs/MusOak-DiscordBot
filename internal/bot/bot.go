@@ -181,32 +181,29 @@ func (b *Bot) rejoinGuild(guildID string) {
 	b.rejoinDone[guildID] = true
 	b.mu.Unlock()
 
+	// Only the channel the bot was in when it stopped: every channel it ever
+	// had a room for was a channel it could walk into uninvited, which is
+	// what it did to somebody listening to their own music on a redeploy.
 	ctx := b.ctx
-	mappings, err := b.store.Rooms(ctx)
+	channelID, ok, err := b.store.Present(ctx, guildID)
 	if err != nil {
-		b.logger.Warn("bot: could not read the room mappings", "error", err)
+		b.logger.Warn("bot: could not read where it was", "error", err)
 		return
 	}
-	for _, mapping := range mappings {
-		if mapping.GuildID != guildID {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		if !b.channelHasListeners(mapping.GuildID, mapping.ChannelID) {
-			continue
-		}
-		if _, err := b.startGuild(ctx, mapping.GuildID, mapping.ChannelID); err != nil {
-			b.logger.Warn("bot: could not return to a voice channel",
-				"guild", mapping.GuildID, "channel", mapping.ChannelID, "error", err)
-			continue
-		}
-		b.logger.Info("bot: returned to a voice channel after a restart",
-			"guild", mapping.GuildID, "channel", mapping.ChannelID)
+	if !ok {
+		return
 	}
+	if !b.channelHasListeners(guildID, channelID) {
+		// Everybody went while it was away: it is not in that channel any more.
+		_ = b.store.ClearPresent(ctx, guildID)
+		return
+	}
+	if _, err := b.startGuild(ctx, guildID, channelID); err != nil {
+		b.logger.Warn("bot: could not return to a voice channel",
+			"guild", guildID, "channel", channelID, "error", err)
+		return
+	}
+	b.logger.Info("bot: returned to a voice channel after a restart", "guild", guildID, "channel", channelID)
 }
 
 // channelHasListeners reports whether anybody is in the channel to hear it:

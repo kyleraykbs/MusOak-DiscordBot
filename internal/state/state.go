@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS rooms (
 	room_id    TEXT NOT NULL,
 	PRIMARY KEY (guild_id, channel_id)
 );
+CREATE TABLE IF NOT EXISTS present (
+	guild_id   TEXT PRIMARY KEY,
+	channel_id TEXT NOT NULL
+);
 `
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
@@ -398,6 +402,31 @@ INSERT INTO rooms (guild_id, channel_id, room_id) VALUES (?, ?, ?)
 ON CONFLICT(guild_id, channel_id) DO UPDATE SET room_id = excluded.room_id`,
 		guildID, channelID, roomID)
 	return err
+}
+
+// SetPresent records the voice channel the bot is in, in a server: what a
+// restart returns to, and nothing else.
+func (s *Store) SetPresent(ctx context.Context, guildID, channelID string) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO present (guild_id, channel_id) VALUES (?, ?)
+ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id`, guildID, channelID)
+	return err
+}
+
+// ClearPresent records that the bot left the voice in a server.
+func (s *Store) ClearPresent(ctx context.Context, guildID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM present WHERE guild_id = ?`, guildID)
+	return err
+}
+
+// Present is the voice channel the bot was in, in a server, when it last
+// stopped; ok is false when it was in none.
+func (s *Store) Present(ctx context.Context, guildID string) (channelID string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT channel_id FROM present WHERE guild_id = ?`, guildID).Scan(&channelID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return channelID, err == nil, err
 }
 
 // ForgetRoom drops the mapping, called when the server no longer has the room.

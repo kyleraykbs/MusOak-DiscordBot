@@ -111,6 +111,10 @@ func (b *Bot) startGuild(ctx context.Context, guildID, channelID string) (string
 	if err := b.startParticipant(ctx, g, guildID, channelID, roomID, conn); err != nil {
 		return "", err
 	}
+	// Where a restart comes back to.
+	if err := b.store.SetPresent(ctx, guildID, channelID); err != nil {
+		b.logger.Warn("bot: could not remember the voice channel", "error", err)
+	}
 	return roomID, nil
 }
 
@@ -835,6 +839,10 @@ func (b *Bot) leaveVoice(ctx context.Context, guildID string) {
 	g.voiceChannel = ""
 	g.mu.Unlock()
 	b.voice.close(ctx, guildID)
+	// Out of voice in this server: a restart does not bring it back.
+	if err := b.store.ClearPresent(ctx, guildID); err != nil {
+		b.logger.Warn("bot: could not forget the voice channel", "error", err)
+	}
 	if channelID != "" {
 		b.endRoom(ctx, guildID, channelID)
 	}

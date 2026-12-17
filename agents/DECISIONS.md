@@ -1,5 +1,17 @@
 # DECISIONS
 
+## 2026-12-17 A restart returns only to the channel the bot was in
+- Decision: the state keeps the one voice channel the bot is in per server
+  (`present`): set when a join succeeds, cleared by `leaveVoice` (and so by
+  /leave, an empty channel, a move), kept when the process stops. On
+  GuildCreate the bot rejoins that channel if somebody is in it, and nothing
+  else. The room mappings no longer say where to go.
+- Why: it rejoined every channel it ever had a room for that had somebody in
+  it; on a redeploy it walked in on Jeremy listening to his own music in a
+  channel it had played in hours before. Mappings from before 2026-12-11
+  (when leaving stopped forgetting them) made that likely.
+- Reversible: yes
+
 ## 2026-12-16 The bot levels songs and crossfades in ffmpeg
 - Decision: each song is played at the volume times `LevelGain` of its
   loudness, which the bot reads from the server's `X-Loudness-LUFS` with a HEAD
