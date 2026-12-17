@@ -2,6 +2,7 @@ package voice
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 )
 
@@ -55,24 +56,72 @@ func ffmpegArgs(path string, positionMs int64, bitrateKbps int, volume float64) 
 	if positionMs > 0 {
 		args = append(args, "-ss", formatSeconds(positionMs))
 	}
+	args = append(args,
+		"-i", path,
+		"-vn",
+		"-ar", "48000",
+		"-ac", "2",
+		"-af", "volume="+volumeText(volume)+","+limiter,
+	)
+	return append(args, encodeArgs(bitrateKbps)...)
+}
+
+// crossfadeArgs is ffmpegArgs for the first run of a song the room started
+// before the last one ended: the last one's file from where its run stopped
+// reading, fading out, mixed with this one fading in. The mix is this song's
+// timeline from its first packet - the old song is only under it - so a
+// position counted from here is this song's. Both fades are fadeMs, equal
+// power (qsin), so the two together hold one loudness through the cross.
+func crossfadeArgs(tailPath string, tailAtMs, fadeMs int64, tailVolume float64,
+	path string, positionMs int64, bitrateKbps int, volume float64) []string {
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+		"-ss", formatSeconds(tailAtMs), "-t", formatSeconds(fadeMs), "-i", tailPath,
+	}
+	if positionMs > 0 {
+		args = append(args, "-ss", formatSeconds(positionMs))
+	}
+	fade := formatSeconds(fadeMs)
+	filter := "[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=" + volumeText(tailVolume) +
+		",afade=t=out:st=0:d=" + fade + ":curve=qsin[tail];" +
+		"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=" + volumeText(volume) +
+		",afade=t=in:st=0:d=" + fade + ":curve=qsin[next];" +
+		"[tail][next]amix=inputs=2:duration=longest:normalize=0," + limiter + "[mix]"
+	args = append(args,
+		"-i", path,
+		"-filter_complex", filter,
+		"-map", "[mix]",
+		"-ar", "48000",
+		"-ac", "2",
+	)
+	return append(args, encodeArgs(bitrateKbps)...)
+}
+
+// limiter is what every run ends in: see ffmpegArgs.
+const limiter = "alimiter=level=disabled:limit=0.891"
+
+// volumeText is a volume as ffmpeg's filter takes it; zero or less is the
+// default.
+func volumeText(volume float64) string {
+	if volume <= 0 {
+		volume = DefaultVolume
+	}
+	return strconv.FormatFloat(volume, 'f', 3, 64)
+}
+
+// encodeArgs is the encoder half of a run: 20ms Opus at the channel's bitrate,
+// in Ogg pages on stdout.
+func encodeArgs(bitrateKbps int) []string {
 	if bitrateKbps <= 0 {
 		bitrateKbps = defaultBitrateKbps
 	}
 	if bitrateKbps > maxVoiceBitrateKbps {
 		bitrateKbps = maxVoiceBitrateKbps
 	}
-	if volume <= 0 {
-		volume = DefaultVolume
-	}
-	return append(args,
-		"-i", path,
-		"-vn",
-		"-ar", "48000",
-		"-ac", "2",
-		"-af", "volume="+strconv.FormatFloat(volume, 'f', 3, 64)+",alimiter=level=disabled:limit=0.891",
+	return []string{
 		"-c:a", "libopus",
 		"-application", "audio",
-		"-b:a", strconv.Itoa(bitrateKbps)+"k",
+		"-b:a", strconv.Itoa(bitrateKbps) + "k",
 		"-frame_duration", strconv.Itoa(frameMs),
 		// A page per tenth of a second instead of ffmpeg's default second: a
 		// fresh run hands over its first audio packets immediately rather than
@@ -80,7 +129,27 @@ func ffmpegArgs(path string, positionMs int64, bitrateKbps int, volume float64) 
 		"-page_duration", "100000",
 		"-f", "opus",
 		"pipe:1",
-	)
+	}
+}
+
+// levelTargetLUFS is the loudness every song is brought to before the bot's
+// own volume. What matters is that songs match each other; where they all sit
+// is the volume's job, and DefaultVolume was tuned against masters around
+// this loudness - so levelling to it keeps a typical song as loud in the
+// channel as it was before songs were levelled. (The web player levels to
+// -14; the two are each against their own volume.)
+const levelTargetLUFS = -9.0
+
+// LevelGain is the factor a song measured at lufs is multiplied by to reach
+// the target: down for a loud master, up (to twelve decibels) for a quiet one,
+// with the limiter behind it for the peaks a lift brings. An unknown level is
+// played as it is.
+func LevelGain(lufs float64, known bool) float64 {
+	if !known || math.IsNaN(lufs) || math.IsInf(lufs, 0) {
+		return 1
+	}
+	gain := math.Pow(10, (levelTargetLUFS-lufs)/20)
+	return math.Min(4, math.Max(0.25, gain))
 }
 
 // formatSeconds renders milliseconds the way ffmpeg's -ss wants: seconds with

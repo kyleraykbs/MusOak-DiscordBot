@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -436,6 +438,7 @@ func (b *Bot) startParticipant(ctx context.Context, g *guildState, guildID, chan
 	}
 	sink.SetBitrate(bitrate)
 	sink.SetVolume(b.cfg.AudioVolume)
+	sink.SetLoudness(b.loudnessOf)
 	b.logger.Info("bot: playing into the channel",
 		"channel", channelID, "bitrate_kbps", bitrate, "volume", b.cfg.AudioVolume,
 		"buffer_ms", bufferFrames*voice.FrameMs)
@@ -683,6 +686,42 @@ func (b *Bot) pruneDiscordQueueIn(ctx context.Context, roomID string) {
 		b.pruneDiscordQueue(ctx, room)
 		return nil
 	})
+}
+
+// loudnessOf is what a rendition measured at, in LUFS: the X-Loudness-LUFS
+// the server sends with the file, read with a HEAD so nothing is transferred.
+// A rendition the server has not measured yet is played as it is, and asked
+// about again next time.
+func (b *Bot) loudnessOf(ctx context.Context, variantID string) (float64, bool) {
+	if known, ok := b.loudness.Load(variantID); ok {
+		return known.(float64), true
+	}
+	var lufs float64
+	var known bool
+	_ = b.accounts.withPlaceholder(ctx, func(c *client.Client) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, c.MediaURL(variantID, 0), nil)
+		if err != nil {
+			return err
+		}
+		if token := c.Token(); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		if raw := resp.Header.Get("X-Loudness-LUFS"); raw != "" {
+			if value, err := strconv.ParseFloat(raw, 64); err == nil {
+				lufs, known = value, true
+			}
+		}
+		return nil
+	})
+	if known {
+		b.loudness.Store(variantID, lufs)
+	}
+	return lufs, known
 }
 
 // holdPlace tells the room the placeholder's songs stay through any absence,

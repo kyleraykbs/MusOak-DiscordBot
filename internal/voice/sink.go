@@ -75,7 +75,43 @@ type Sink struct {
 	playedBase int64
 	proc       *runProc
 	cancel     context.CancelFunc // kills the current ffmpeg
+
+	// loudness asks what a rendition measured at, for levelling (see
+	// SetLoudness); nil plays every song at the volume alone. level is the
+	// current song's factor from it.
+	loudness func(ctx context.Context, variantID string) (float64, bool)
+	level    float64
+	// tail is the song a Play was replaced in the middle of the end of: where
+	// its run stopped reading, so the next song's first run can fade it out
+	// under its own start. fadeFrom is that tail once a Play has taken it, for
+	// its first launch; fadeMs is how long the cross is.
+	tail     *tailRun
+	fadeFrom *tailRun
+	fadeMs   int64
 }
+
+// tailRun is what is left of a song that was replaced near its end.
+type tailRun struct {
+	path       string
+	readAtMs   int64
+	durationMs int64
+	volume     float64
+	at         time.Time
+}
+
+// A crossfade is the next Play arriving with this much or less of the last
+// song left: the room started its next song a crossfade early (MusOak rooms
+// default to 6s, at most 12s), and the bot's buffer and the beat put a little
+// either side of that. More left is a skip, and a skip is a cut. Less than a
+// second is not worth mixing.
+const (
+	minCrossfadeMs = 1000
+	maxCrossfadeMs = 12000 + 2500
+	// tailFreshFor is how soon the next Play must follow for the last song to
+	// be faded under it: a song that was replaced and then nothing played for a
+	// while is a song that ended, not one to bring back.
+	tailFreshFor = 3 * time.Second
+)
 
 // NewSink builds a sink that launches bin as ffmpeg ("ffmpeg" when empty).
 func NewSink(bin string, sender Sender, logger *slog.Logger) *Sink {
@@ -122,11 +158,22 @@ func (r *runProc) kill() {
 // cancelled, or the sink is stopped. A nil return means the file ran out and
 // the room may move on; a cancelled ctx means somebody replaced this track.
 func (s *Sink) Play(ctx context.Context, track client.SinkTrack) error {
+	level := s.levelFor(ctx, track.VariantID)
+
 	s.mu.Lock()
 	for s.active {
 		s.turn.Wait()
 	}
 	s.active = true
+	s.level = level
+	// The last song was replaced near its end: this song starts under it.
+	s.fadeFrom, s.fadeMs = nil, 0
+	if tail := s.tail; tail != nil && time.Since(tail.at) < tailFreshFor && track.PositionMs < 3000 {
+		if left := tail.durationMs - tail.readAtMs; left >= minCrossfadeMs && left <= maxCrossfadeMs {
+			s.fadeFrom, s.fadeMs = tail, left
+		}
+	}
+	s.tail = nil
 	s.path = track.Path
 	s.posMs = track.PositionMs
 	if s.posMs < 0 {
@@ -147,6 +194,18 @@ func (s *Sink) Play(ctx context.Context, track client.SinkTrack) error {
 	cancel()
 	s.killProc()
 	s.mu.Lock()
+	// Replaced rather than stopped or finished: what is left of this song may
+	// be faded under the next one (a Stop clears it again).
+	if ctx.Err() != nil && track.DurationMs > 0 {
+		s.tail = &tailRun{
+			path:       track.Path,
+			readAtMs:   s.posMs + s.sent*frameMs,
+			durationMs: track.DurationMs,
+			volume:     s.runVolumeLocked(),
+			at:         time.Now(),
+		}
+	}
+	s.fadeFrom = nil
 	s.active = false
 	s.cancel = nil
 	s.turn.Broadcast()
@@ -156,6 +215,44 @@ func (s *Sink) Play(ctx context.Context, track client.SinkTrack) error {
 		s.logger.Debug("voice: playback ended with an error", "error", err)
 	}
 	return err
+}
+
+// SetLoudness gives the sink the way to ask what a rendition measured at, in
+// LUFS; it levels every song to one loudness with it (LevelGain). Unknown, or
+// never set, is played at the volume alone.
+func (s *Sink) SetLoudness(lookup func(ctx context.Context, variantID string) (float64, bool)) {
+	s.mu.Lock()
+	s.loudness = lookup
+	s.mu.Unlock()
+}
+
+// levelFor is a song's levelling factor, asked once as it starts. The answer
+// is bounded: a slow answer is a song played as it is, not a song held back.
+func (s *Sink) levelFor(ctx context.Context, variantID string) float64 {
+	s.mu.Lock()
+	lookup := s.loudness
+	s.mu.Unlock()
+	if lookup == nil || variantID == "" {
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	lufs, known := lookup(ctx, variantID)
+	return LevelGain(lufs, known)
+}
+
+// runVolumeLocked is what a run of the current song is fed at: the volume
+// (or its default) times the song's level.
+func (s *Sink) runVolumeLocked() float64 {
+	volume := s.volume
+	if volume <= 0 {
+		volume = DefaultVolume
+	}
+	level := s.level
+	if level <= 0 {
+		level = 1
+	}
+	return volume * level
 }
 
 // SetBitrate tells the sink how many kbps the voice channel allows, which is
@@ -198,6 +295,10 @@ func (s *Sink) Stop(ctx context.Context) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Stopped is over: nothing of it fades under whatever plays next.
+	s.mu.Lock()
+	s.tail = nil
+	s.mu.Unlock()
 
 	_ = s.sender.Speaking(false)
 	s.sender.Drain()
@@ -480,7 +581,11 @@ func (s *Sink) send(ctx context.Context, pkt []byte) error {
 // is still there.
 func (s *Sink) launch(ctx context.Context) error {
 	s.mu.Lock()
-	path, pos, bitrate, volume, prev := s.path, s.posMs, s.bitrateKbps, s.volume, s.proc
+	path, pos, bitrate, volume, prev := s.path, s.posMs, s.bitrateKbps, s.runVolumeLocked(), s.proc
+	// Only a song's first run fades the last one out: a seek during the cross
+	// is a seek in this song.
+	fade, fadeMs := s.fadeFrom, s.fadeMs
+	s.fadeFrom = nil
 	s.headerPackets = 0
 	s.mu.Unlock()
 	if prev != nil {
@@ -492,6 +597,9 @@ func (s *Sink) launch(ctx context.Context) error {
 		bin = resolved
 	}
 	args := ffmpegArgs(path, pos, bitrate, volume)
+	if fade != nil {
+		args = crossfadeArgs(fade.path, fade.readAtMs, fadeMs, fade.volume, path, pos, bitrate, volume)
+	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	// Own process group: a cancelled ctx (or a seek's kill) takes every
 	// process the launch made, so the pipe closes and the reader wakes.

@@ -27,6 +27,9 @@ type Bot struct {
 	cache    *client.Cache
 	session  *discordgo.Session
 	voice    *voiceHub
+	// loudness remembers what each rendition measured at, by variant id: the
+	// server measured it once, and a song is levelled every time it plays.
+	loudness sync.Map
 
 	// ctx is the service lifetime; participants are children of it.
 	ctx    context.Context

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -704,5 +705,122 @@ func TestWithRealFFmpeg(t *testing.T) {
 	pos, _ := sink.PositionMs(context.Background())
 	if pos < 800 || pos > 1_200 {
 		t.Errorf("position = %d, want about 1000", pos)
+	}
+}
+
+// A song the room replaces near its end is faded out under the next one's
+// first run; one replaced in the middle (a skip) is a cut; one stopped is
+// over. The run's own command line says which it got.
+func TestASongReplacedNearItsEndFadesUnderTheNext(t *testing.T) {
+	streams := writeFixtureStreams(t,
+		[][]byte{[]byte("a"), []byte("b")},
+		[][]byte{[]byte("c")},
+	)
+	argsFile := filepath.Join(t.TempDir(), "args")
+	slow := writeScript(t, "cat "+streams[0], "sleep 30")
+	recording := writeScript(t, `printf '%s\n' "$*" > `+argsFile, "cat "+streams[1])
+
+	cases := []struct {
+		name       string
+		durationMs int64 // the first song's; two packets (40ms) have been read
+		stop       bool
+		wantFade   bool
+	}{
+		{"near its end", 6_040, false, true},
+		{"mid-song skip", 120_000, false, false},
+		{"stopped", 6_040, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink, sender := sinkFor(t, slow)
+			sink.SetLoudness(func(context.Context, string) (float64, bool) { return -15, true })
+			ctx1, cancel1 := context.WithCancel(context.Background())
+			done1 := make(chan error, 1)
+			go func() {
+				done1 <- sink.Play(ctx1, client.SinkTrack{Path: "one.opus", VariantID: "v1", DurationMs: tc.durationMs})
+			}()
+			waitFor(t, 5*time.Second, "the first song", func() bool { return sender.count() >= 2 })
+			cancel1()
+			<-done1
+			if tc.stop {
+				_ = sink.Stop(context.Background())
+			}
+			sink.bin = recording
+			if err := sink.Play(context.Background(), client.SinkTrack{Path: "two.opus", VariantID: "v2"}); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := string(raw)
+			if faded := strings.Contains(args, "afade=t=out"); faded != tc.wantFade {
+				t.Fatalf("crossfaded = %v, want %v: %s", faded, tc.wantFade, args)
+			}
+			if tc.wantFade && !strings.Contains(args, "-ss 0.040 -t 6.000 -i one.opus") {
+				t.Fatalf("the old song is not picked up where its run stopped reading: %s", args)
+			}
+			// -15 LUFS is lifted to the bot's -9 target: twice the amplitude.
+			if !strings.Contains(args, "volume=0.249") && !strings.Contains(args, "volume=0.250") {
+				t.Fatalf("the song was not levelled: %s", args)
+			}
+		})
+	}
+}
+
+// The crossfade's filter graph is one ffmpeg accepts, and its output is the
+// new song's length: the old one only lies under its start.
+func TestWithRealFFmpegACrossfadeIsTheNewSongsLength(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg is not on PATH")
+	}
+	dir := t.TempDir()
+	tone := func(name string, hz, seconds int) string {
+		path := filepath.Join(dir, name)
+		gen := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "sine=frequency="+strconv.Itoa(hz)+":duration="+strconv.Itoa(seconds),
+			"-c:a", "libopus", path)
+		if out, err := gen.CombinedOutput(); err != nil {
+			t.Fatalf("generate fixture: %v: %s", err, out)
+		}
+		return path
+	}
+	old, next := tone("old.ogg", 440, 4), tone("next.ogg", 660, 2)
+	args := crossfadeArgs(old, 2_500, 1_500, 0.125, next, 0, 0, 0.125)
+	cmd := exec.Command("ffmpeg", args...)
+	out, err := cmd.Output()
+	if err != nil {
+		var stderr string
+		if exit, ok := err.(*exec.ExitError); ok {
+			stderr = string(exit.Stderr)
+		}
+		t.Fatalf("ffmpeg refused the crossfade: %v: %s", err, stderr)
+	}
+	reader := newOggReader(bytes.NewReader(out))
+	packets := 0
+	for {
+		if _, err := reader.next(); err != nil {
+			break
+		}
+		packets++
+	}
+	// Two headers, then two seconds of 20ms frames.
+	if audio := packets - 2; audio < 90 || audio > 110 {
+		t.Fatalf("the crossfade made %d frames, want ~100 (the new song's two seconds)", audio)
+	}
+}
+
+func TestLevelGain(t *testing.T) {
+	if got := LevelGain(-9, true); got != 1 {
+		t.Errorf("a song at the target = %v, want 1", got)
+	}
+	if got := LevelGain(-3, true); got < 0.49 || got > 0.51 {
+		t.Errorf("a master 6dB hot = %v, want ~0.5", got)
+	}
+	if got := LevelGain(-40, true); got != 4 {
+		t.Errorf("a very quiet one = %v, want the 12dB ceiling", got)
+	}
+	if got := LevelGain(0, false); got != 1 {
+		t.Errorf("an unknown level = %v, want 1", got)
 	}
 }

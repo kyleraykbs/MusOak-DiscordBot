@@ -1,5 +1,21 @@
 # DECISIONS
 
+## 2026-12-16 The bot levels songs and crossfades in ffmpeg
+- Decision: each song is played at the volume times `LevelGain` of its
+  loudness, which the bot reads from the server's `X-Loudness-LUFS` with a HEAD
+  on the media URL (`loudnessOf`, cached per variant) and levels to -9 LUFS:
+  the loudness `DefaultVolume` was tuned against, so a typical song is as loud
+  as before. A song the room replaces with 1-14.5s of it left (MusOak rooms now
+  start their next song a crossfade early) leaves a tail; the next Play's first
+  ffmpeg run mixes that file from where its run stopped reading, fading out,
+  with the new song fading in (`crossfadeArgs`, equal power, then the same
+  limiter). A skip mid-song, a Stop, or a Play more than 3s later is a cut.
+- Why: Kyle asked for levelling and crossfades everywhere, the bot included.
+  The bot cannot see the room's crossfade setting through the pinned client,
+  and does not need to: what is left of the song when it is replaced is the
+  crossfade, less the buffer the bot holds anyway.
+- Reversible: yes
+
 ## 2026-12-11 The bot leaving a channel ends its room
 - Decision: `leaveVoice` (/leave, the channel emptying, the audio giving up)
   and a move to another channel end the channel's room (`endRoom`): the
