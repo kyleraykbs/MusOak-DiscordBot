@@ -726,7 +726,7 @@ func TestASongReplacedNearItsEndFadesUnderTheNext(t *testing.T) {
 		stop       bool
 		wantFade   bool
 	}{
-		{"near its end", 6_040, false, true},
+		{"near its end", 3_040, false, true},
 		{"mid-song skip", 120_000, false, false},
 		{"stopped", 6_040, true, false},
 	}
@@ -757,8 +757,13 @@ func TestASongReplacedNearItsEndFadesUnderTheNext(t *testing.T) {
 			if faded := strings.Contains(args, "afade=t=out"); faded != tc.wantFade {
 				t.Fatalf("crossfaded = %v, want %v: %s", faded, tc.wantFade, args)
 			}
-			if tc.wantFade && !strings.Contains(args, "-ss 0.040 -t 6.000 -i one.opus") {
+			if tc.wantFade && !strings.Contains(args, "-ss 0.040 -t 3.000 -i one.opus") {
 				t.Fatalf("the old song is not picked up where its run stopped reading: %s", args)
+			}
+			// Three seconds left: all three fade out, and the next rises over
+			// six (twice that, at most six).
+			if tc.wantFade && (!strings.Contains(args, "afade=t=out:st=0.000:d=3.000") || !strings.Contains(args, "afade=t=in:st=0:d=6.000")) {
+				t.Fatalf("the fades are not three out and six in: %s", args)
 			}
 			// -15 LUFS is lifted to the bot's -9 target: twice the amplitude.
 			if !strings.Contains(args, "volume=0.249") && !strings.Contains(args, "volume=0.250") {
@@ -786,7 +791,7 @@ func TestWithRealFFmpegACrossfadeIsTheNewSongsLength(t *testing.T) {
 		return path
 	}
 	old, next := tone("old.ogg", 440, 4), tone("next.ogg", 660, 2)
-	args := crossfadeArgs(old, 2_500, 1_500, 0.125, next, 0, 0, 0.125)
+	args := crossfadeArgs(old, 2_500, 1_500, 1_000, 1_500, 0.125, next, 0, 0, 0.125)
 	cmd := exec.Command("ffmpeg", args...)
 	out, err := cmd.Output()
 	if err != nil {
@@ -822,5 +827,14 @@ func TestLevelGain(t *testing.T) {
 	}
 	if got := LevelGain(0, false); got != 1 {
 		t.Errorf("an unknown level = %v, want 1", got)
+	}
+}
+
+// A tail longer than the fade-out plays at full level first: only its last
+// seconds fade.
+func TestALongTailFadesOnlyItsEnd(t *testing.T) {
+	args := strings.Join(crossfadeArgs("old.opus", 100_000, 5_000, 3_000, 6_000, 0.125, "new.opus", 0, 0, 0.125), " ")
+	if !strings.Contains(args, "afade=t=out:st=2.000:d=3.000") {
+		t.Fatalf("the fade-out does not start three seconds from the end of the tail: %s", args)
 	}
 }

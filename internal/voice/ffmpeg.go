@@ -68,24 +68,27 @@ func ffmpegArgs(path string, positionMs int64, bitrateKbps int, volume float64) 
 
 // crossfadeArgs is ffmpegArgs for the first run of a song the room started
 // before the last one ended: the last one's file from where its run stopped
-// reading, fading out, mixed with this one fading in. The mix is this song's
-// timeline from its first packet - the old song is only under it - so a
-// position counted from here is this song's. Both fades are fadeMs, equal
-// power (qsin), so the two together hold one loudness through the cross.
-func crossfadeArgs(tailPath string, tailAtMs, fadeMs int64, tailVolume float64,
+// reading - tailLeftMs of it - at full level until its last fadeOutMs, faded
+// out over those, mixed with this one fading in over fadeInMs. The mix is
+// this song's timeline from its first packet - the old song is only under it -
+// so a position counted from here is this song's. The fades are equal power
+// (qsin), so the two together hold one loudness through the cross.
+func crossfadeArgs(tailPath string, tailAtMs, tailLeftMs, fadeOutMs, fadeInMs int64, tailVolume float64,
 	path string, positionMs int64, bitrateKbps int, volume float64) []string {
+	if fadeOutMs > tailLeftMs {
+		fadeOutMs = tailLeftMs
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-		"-ss", formatSeconds(tailAtMs), "-t", formatSeconds(fadeMs), "-i", tailPath,
+		"-ss", formatSeconds(tailAtMs), "-t", formatSeconds(tailLeftMs), "-i", tailPath,
 	}
 	if positionMs > 0 {
 		args = append(args, "-ss", formatSeconds(positionMs))
 	}
-	fade := formatSeconds(fadeMs)
 	filter := "[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=" + volumeText(tailVolume) +
-		",afade=t=out:st=0:d=" + fade + ":curve=qsin[tail];" +
+		",afade=t=out:st=" + formatSeconds(tailLeftMs-fadeOutMs) + ":d=" + formatSeconds(fadeOutMs) + ":curve=qsin[tail];" +
 		"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=" + volumeText(volume) +
-		",afade=t=in:st=0:d=" + fade + ":curve=qsin[next];" +
+		",afade=t=in:st=0:d=" + formatSeconds(fadeInMs) + ":curve=qsin[next];" +
 		"[tail][next]amix=inputs=2:duration=longest:normalize=0," + limiter + "[mix]"
 	args = append(args,
 		"-i", path,

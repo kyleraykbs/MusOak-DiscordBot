@@ -100,13 +100,20 @@ type tailRun struct {
 }
 
 // A crossfade is the next Play arriving with this much or less of the last
-// song left: the room started its next song a crossfade early (MusOak rooms
-// default to 6s, at most 12s), and the bot's buffer and the beat put a little
-// either side of that. More left is a skip, and a skip is a cut. Less than a
-// second is not worth mixing.
+// song left: the room started its next song half a crossfade early (MusOak
+// rooms default to 5s, so 2.5s; at most 12s, so 6s), and the bot's buffer and
+// the beat put a little either side of that. More left is a skip, and a skip
+// is a cut. Less than half a second is not worth mixing.
+//
+// What is left plays at full level until its last few seconds, which fade out
+// (Kyle: "fade the last 2-3 seconds of a song and fade in 4-6 seconds of the
+// next"); the next song rises over twice what was left, within those bounds.
 const (
-	minCrossfadeMs = 1000
-	maxCrossfadeMs = 12000 + 2500
+	minCrossfadeMs = 500
+	maxCrossfadeMs = 6000 + 2500
+	maxFadeOutMs   = 3000
+	minFadeInMs    = 4000
+	maxFadeInMs    = 6000
 	// tailFreshFor is how soon the next Play must follow for the last song to
 	// be faded under it: a song that was replaced and then nothing played for a
 	// while is a song that ended, not one to bring back.
@@ -598,7 +605,9 @@ func (s *Sink) launch(ctx context.Context) error {
 	}
 	args := ffmpegArgs(path, pos, bitrate, volume)
 	if fade != nil {
-		args = crossfadeArgs(fade.path, fade.readAtMs, fadeMs, fade.volume, path, pos, bitrate, volume)
+		fadeOut := min(fadeMs, maxFadeOutMs)
+		fadeIn := min(max(2*fadeMs, minFadeInMs), maxFadeInMs)
+		args = crossfadeArgs(fade.path, fade.readAtMs, fadeMs, fadeOut, fadeIn, fade.volume, path, pos, bitrate, volume)
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	// Own process group: a cancelled ctx (or a seek's kill) takes every
